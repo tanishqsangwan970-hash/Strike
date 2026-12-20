@@ -19,7 +19,10 @@
       "nameColor": "default",
       "bannerGradient": "none",
       "availableBoosts": 0,
-      "boostedServerIds": []
+      "boostedServerIds": [],
+      "sparks": 0,
+      "ownedItemIds": [],
+      "profileBadge": ""
     }
   },
   "servers": {
@@ -165,5 +168,130 @@
     }
   },
   "sessions": {},
-  "sessionSecret": "cfdb5579585695c9c840e44a9b4b29fd7089b39d374152af5febe53770c93910"
+  "sessionSecret": "cfdb5579585695c9c840e44a9b4b29fd7089b39d374152af5febe53770c93910",
+  "shopItems": {
+    "shop-frame-ember": {
+      "id": "shop-frame-ember",
+      "name": "Ember Ring",
+      "description": "Clean glowing ember border around your profile avatar.",
+      "category": "frame",
+      "rewardValue": "ember",
+      "cost": 250,
+      "createdBy": "system",
+      "createdAt": "2026-12-20T12:03:19.372Z"
+    },
+    "shop-frame-solar": {
+      "id": "shop-frame-solar",
+      "name": "Solar Halo",
+      "description": "Animated-feel golden-orange ring for standout profiles.",
+      "category": "frame",
+      "rewardValue": "solar",
+      "cost": 500,
+      "createdBy": "system",
+      "createdAt": "2026-12-20T12:03:19.372Z"
+    },
+    "shop-frame-crimson": {
+      "id": "shop-frame-crimson",
+      "name": "Crimson Crest",
+      "description": "Deep crimson flame border around your avatar.",
+      "category": "frame",
+      "rewardValue": "crimson",
+      "cost": 450,
+      "createdBy": "system",
+      "createdAt": "2026-12-20T12:03:19.372Z"
+    },
+    "shop-frame-mint": {
+      "id": "shop-frame-mint",
+      "name": "Mint Arc",
+      "description": "Fresh emerald-mint gradient ring.",
+      "category": "frame",
+      "rewardValue": "mint",
+      "cost": 300,
+      "createdBy": "system",
+      "createdAt": "2026-12-20T12:03:19.372Z"
+    },
+    "shop-frame-obsidian": {
+      "id": "shop-frame-obsidian",
+      "name": "Chrome Ring",
+      "description": "Metallic steel-and-silver avatar frame.",
+      "category": "frame",
+      "rewardValue": "obsidian",
+      "cost": 400,
+      "createdBy": "system",
+      "createdAt": "2026-12-20T12:03:19.372Z"
+    },
+    "shop-name-gold": {
+      "id": "shop-name-gold",
+      "name": "Solar Gold Name",
+      "description": "Shimmering gold gradient display name across chat.",
+      "category": "name_color",
+      "rewardValue": "gold",
+      "cost": 600,
+      "createdBy": "system",
+      "createdAt": "2026-12-20T12:03:19.372Z"
+    },
+    "shop-name-sunset": {
+      "id": "shop-name-sunset",
+      "name": "Sunset Name",
+      "description": "Bold flame-to-amber display name gradient.",
+      "category": "name_color",
+      "rewardValue": "sunset",
+      "cost": 450,
+      "createdBy": "system",
+      "createdAt": "2026-12-20T12:03:19.372Z"
+    },
+    "shop-name-ice": {
+      "id": "shop-name-ice",
+      "name": "Ice Name",
+      "description": "Cool frost gradient for your display name.",
+      "category": "name_color",
+      "rewardValue": "ice",
+      "cost": 400,
+      "createdBy": "system",
+      "createdAt": "2026-12-20T12:03:19.372Z"
+    },
+    "shop-banner-flame": {
+      "id": "shop-banner-flame",
+      "name": "Strike Flame Banner",
+      "description": "Signature orange-gold profile banner gradient.",
+      "category": "banner",
+      "rewardValue": "linear-gradient(135deg, #FF512F 0%, #F09819 100%)",
+      "cost": 350,
+      "createdBy": "system",
+      "createdAt": "2026-12-20T12:03:19.372Z"
+    },
+    "shop-banner-steel": {
+      "id": "shop-banner-steel",
+      "name": "Deep Steel Banner",
+      "description": "Dark slate gradient profile banner.",
+      "category": "banner",
+      "rewardValue": "linear-gradient(135deg, #0F2027 0%, #2C5364 100%)",
+      "cost": 300,
+      "createdBy": "system",
+      "createdAt": "2026-12-20T12:03:19.372Z"
+    },
+    "shop-badge-vip": {
+      "id": "shop-badge-vip",
+      "name": "VIP Badge",
+      "description": "Displays a crisp VIP tag beside your name everywhere.",
+      "category": "badge",
+      "rewardValue": "VIP",
+      "cost": 750,
+      "createdBy": "system",
+      "createdAt": "2026-12-20T12:03:19.372Z"
+    },
+    "shop-badge-champion": {
+      "id": "shop-badge-champion",
+      "name": "Champion Badge",
+      "description": "Awarded to dedicated Strike quest players.",
+      "category": "badge",
+      "rewardValue": "Champion",
+      "cost": 550,
+      "createdBy": "system",
+      "createdAt": "2026-12-20T12:03:19.372Z"
+    }
+  },
+  "quests": {},
+  "questProgress": {},
+  "giveaways": {}
 }

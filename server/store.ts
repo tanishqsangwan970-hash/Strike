@@ -23,6 +23,9 @@ export interface UserRecord {
   plan: FlarePlan;
   availableBoosts: number;
   boostedServerIds: string[];
+  sparks?: number;
+  ownedItemIds?: string[];
+  profileBadge?: string;
   profileCompleted: boolean;
   createdAt: string;
 }
@@ -169,6 +172,55 @@ export interface PersistedSessionRecord {
   expiresAt: number;
 }
 
+export type ShopItemCategory = 'frame' | 'name_color' | 'banner' | 'badge';
+
+export interface ShopItemRecord {
+  id: string;
+  name: string;
+  description: string;
+  category: ShopItemCategory;
+  rewardValue: string; // frame id, name color id, gradient css, or badge text
+  cost: number;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface QuestRecord {
+  id: string;
+  title: string;
+  gameName: string;
+  description: string;
+  durationMinutes: number;
+  rewardSparks: number;
+  actionUrl?: string;
+  active: boolean;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface QuestProgressRecord {
+  questId: string;
+  userId: string;
+  startedAt: string;
+  claimedAt?: string;
+}
+
+export interface GiveawayRecord {
+  id: string;
+  title: string;
+  description: string;
+  serverId?: string;
+  channelId?: string;
+  rewardSparks: number;
+  winnerCount: number;
+  endsAt: string;
+  status: 'active' | 'ended';
+  entrantIds: string[];
+  winnerIds: string[];
+  createdBy: string;
+  createdAt: string;
+}
+
 export interface StrikeDatabase {
   users: Record<string, UserRecord>;
   servers: Record<string, ServerRecord>;
@@ -178,6 +230,10 @@ export interface StrikeDatabase {
   invites: Record<string, InviteRecord>;
   sessions?: Record<string, PersistedSessionRecord>;
   sessionSecret?: string;
+  shopItems?: Record<string, ShopItemRecord>;
+  quests?: Record<string, QuestRecord>;
+  questProgress?: Record<string, QuestProgressRecord>;
+  giveaways?: Record<string, GiveawayRecord>;
 }
 
 export const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -338,6 +394,138 @@ function ensureOfficialServer(db: StrikeDatabase): boolean {
   return changed;
 }
 
+function ensureDefaultShopItems(db: StrikeDatabase): boolean {
+  if (!db.shopItems) db.shopItems = {};
+  if (Object.keys(db.shopItems).length > 0) return false;
+  const now = new Date().toISOString();
+  const defaults: ShopItemRecord[] = [
+    {
+      id: 'shop-frame-ember',
+      name: 'Ember Ring',
+      description: 'Clean glowing ember border around your profile avatar.',
+      category: 'frame',
+      rewardValue: 'ember',
+      cost: 250,
+      createdBy: 'system',
+      createdAt: now,
+    },
+    {
+      id: 'shop-frame-solar',
+      name: 'Solar Halo',
+      description: 'Animated-feel golden-orange ring for standout profiles.',
+      category: 'frame',
+      rewardValue: 'solar',
+      cost: 500,
+      createdBy: 'system',
+      createdAt: now,
+    },
+    {
+      id: 'shop-frame-crimson',
+      name: 'Crimson Crest',
+      description: 'Deep crimson flame border around your avatar.',
+      category: 'frame',
+      rewardValue: 'crimson',
+      cost: 450,
+      createdBy: 'system',
+      createdAt: now,
+    },
+    {
+      id: 'shop-frame-mint',
+      name: 'Mint Arc',
+      description: 'Fresh emerald-mint gradient ring.',
+      category: 'frame',
+      rewardValue: 'mint',
+      cost: 300,
+      createdBy: 'system',
+      createdAt: now,
+    },
+    {
+      id: 'shop-frame-obsidian',
+      name: 'Chrome Ring',
+      description: 'Metallic steel-and-silver avatar frame.',
+      category: 'frame',
+      rewardValue: 'obsidian',
+      cost: 400,
+      createdBy: 'system',
+      createdAt: now,
+    },
+    {
+      id: 'shop-name-gold',
+      name: 'Solar Gold Name',
+      description: 'Shimmering gold gradient display name across chat.',
+      category: 'name_color',
+      rewardValue: 'gold',
+      cost: 600,
+      createdBy: 'system',
+      createdAt: now,
+    },
+    {
+      id: 'shop-name-sunset',
+      name: 'Sunset Name',
+      description: 'Bold flame-to-amber display name gradient.',
+      category: 'name_color',
+      rewardValue: 'sunset',
+      cost: 450,
+      createdBy: 'system',
+      createdAt: now,
+    },
+    {
+      id: 'shop-name-ice',
+      name: 'Ice Name',
+      description: 'Cool frost gradient for your display name.',
+      category: 'name_color',
+      rewardValue: 'ice',
+      cost: 400,
+      createdBy: 'system',
+      createdAt: now,
+    },
+    {
+      id: 'shop-banner-flame',
+      name: 'Strike Flame Banner',
+      description: 'Signature orange-gold profile banner gradient.',
+      category: 'banner',
+      rewardValue: 'linear-gradient(135deg, #FF512F 0%, #F09819 100%)',
+      cost: 350,
+      createdBy: 'system',
+      createdAt: now,
+    },
+    {
+      id: 'shop-banner-steel',
+      name: 'Deep Steel Banner',
+      description: 'Dark slate gradient profile banner.',
+      category: 'banner',
+      rewardValue: 'linear-gradient(135deg, #0F2027 0%, #2C5364 100%)',
+      cost: 300,
+      createdBy: 'system',
+      createdAt: now,
+    },
+    {
+      id: 'shop-badge-vip',
+      name: 'VIP Badge',
+      description: 'Displays a crisp VIP tag beside your name everywhere.',
+      category: 'badge',
+      rewardValue: 'VIP',
+      cost: 750,
+      createdBy: 'system',
+      createdAt: now,
+    },
+    {
+      id: 'shop-badge-champion',
+      name: 'Champion Badge',
+      description: 'Awarded to dedicated Strike quest players.',
+      category: 'badge',
+      rewardValue: 'Champion',
+      cost: 550,
+      createdBy: 'system',
+      createdAt: now,
+    },
+  ];
+  for (const item of defaults) {
+    db.shopItems[item.id] = item;
+  }
+  return true;
+}
+
 function createSeedDb(): StrikeDatabase {
   const db: StrikeDatabase = {
     users: {},
@@ -348,8 +536,13 @@ function createSeedDb(): StrikeDatabase {
     invites: {},
     sessions: {},
     sessionSecret: crypto.randomBytes(32).toString('hex'),
+    shopItems: {},
+    quests: {},
+    questProgress: {},
+    giveaways: {},
   };
   ensureOfficialServer(db);
+  ensureDefaultShopItems(db);
   return db;
 }
 
@@ -375,8 +568,15 @@ export function loadDatabase(): StrikeDatabase {
       parsed.dmThreads = parsed.dmThreads || {};
       parsed.invites = parsed.invites || {};
       parsed.sessions = parsed.sessions || {};
+      parsed.shopItems = parsed.shopItems || {};
+      parsed.quests = parsed.quests || {};
+      parsed.questProgress = parsed.questProgress || {};
+      parsed.giveaways = parsed.giveaways || {};
 
       let cleaned = false;
+      if (ensureDefaultShopItems(parsed)) {
+        cleaned = true;
+      }
       if (!parsed.sessionSecret || typeof parsed.sessionSecret !== 'string') {
         parsed.sessionSecret = crypto.randomBytes(32).toString('hex');
         cleaned = true;
@@ -412,6 +612,9 @@ export function loadDatabase(): StrikeDatabase {
         u.avatarFrame = u.avatarFrame || 'none';
         u.nameColor = u.nameColor || 'default';
         u.bannerGradient = u.bannerGradient || 'none';
+        u.sparks = typeof u.sparks === 'number' ? u.sparks : 0;
+        u.ownedItemIds = Array.isArray(u.ownedItemIds) ? u.ownedItemIds : [];
+        u.profileBadge = typeof u.profileBadge === 'string' ? u.profileBadge : '';
         u.boostedServerIds = Array.isArray(u.boostedServerIds) ? u.boostedServerIds : [];
         if (u.boostedServerIds.includes(LEGACY_STRIKE_HUB_ID)) {
           u.boostedServerIds = u.boostedServerIds.filter((id) => id !== LEGACY_STRIKE_HUB_ID);
@@ -491,6 +694,9 @@ export function sanitizePublicUser(user: UserRecord) {
     plan: user.plan || 'free',
     availableBoosts: user.availableBoosts || 0,
     boostedServerIds: user.boostedServerIds || [],
+    ownedItemIds: user.ownedItemIds || [],
+    profileBadge: user.profileBadge || '',
+    isOwner: user.email.toLowerCase() === OFFICIAL_OWNER_EMAIL.toLowerCase(),
     profileCompleted: user.profileCompleted,
     createdAt: user.createdAt,
   };

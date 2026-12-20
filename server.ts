@@ -15,16 +15,20 @@ import {
   buildOfficialServerSummary,
   ChannelRecord,
   findOfficialServer,
-  FlarePlan,
   FriendshipRecord,
+  GiveawayRecord,
   loadDatabase,
   messageBucketKey,
   MessageRecord,
   OFFICIAL_OWNER_EMAIL,
   PRESET_AVATARS,
+  QuestProgressRecord,
+  QuestRecord,
   sanitizePublicUser,
   saveDatabase,
   ServerRecord,
+  ShopItemCategory,
+  ShopItemRecord,
   UPLOADS_DIR,
   UserRecord,
   UserStatus,
@@ -85,6 +89,17 @@ setInterval(() => {
     }
   }
 }, 60 * 1000).unref();
+
+// Automatically draw expired active giveaways every 15s
+setInterval(() => {
+  const now = Date.now();
+  const giveaways = Object.values(db.giveaways || {});
+  for (const g of giveaways) {
+    if (g.status === 'active' && Date.parse(g.endsAt) <= now) {
+      drawGiveawayWinners(g);
+    }
+  }
+}, 15 * 1000).unref();
 
 function hashWithSalt(value: string, salt: string): string {
   return crypto.createHmac('sha256', SESSION_SECRET).update(`${salt}:${value}`).digest('hex');
@@ -279,6 +294,123 @@ function getMemberRole(server: ServerRecord, userId: string): 'owner' | 'admin' 
   return server.members.find((m) => m.userId === userId)?.role ?? null;
 }
 
+function isAppOwner(user: UserRecord): boolean {
+  return user.email.toLowerCase() === OFFICIAL_OWNER_EMAIL.toLowerCase();
+}
+
+function buildAuthMe(user: UserRecord) {
+  return {
+    ...user,
+    sparks: typeof user.sparks === 'number' ? user.sparks : 0,
+    ownedItemIds: Array.isArray(user.ownedItemIds) ? user.ownedItemIds : [],
+    profileBadge: typeof user.profileBadge === 'string' ? user.profileBadge : '',
+    isOwner: isAppOwner(user),
+  };
+}
+
+function ownsReward(user: UserRecord, category: ShopItemCategory, rewardValue: string): boolean {
+  if (isAppOwner(user)) return true;
+  const owned = new Set(user.ownedItemIds || []);
+  return Object.values(db.shopItems || {}).some(
+    (item) => owned.has(item.id) && item.category === category && item.rewardValue === rewardValue,
+  );
+}
+
+function getSortedShopItems(): ShopItemRecord[] {
+  return Object.values(db.shopItems || {}).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
+
+function getVisibleQuests(user: UserRecord): QuestRecord[] {
+  const all = Object.values(db.quests || {}).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  return isAppOwner(user) ? all : all.filter((q) => q.active);
+}
+
+function getSortedGiveaways(): GiveawayRecord[] {
+  return Object.values(db.giveaways || {}).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+function isSafeHttpUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function postSystemAnnouncement(serverId: string | undefined, channelId: string | undefined, actorId: string, content: string): void {
+  if (!serverId || !channelId) return;
+  const srv = db.servers[serverId];
+  if (!srv) return;
+  const ch = srv.channels.find((c) => c.id === channelId && c.type === 'text');
+  if (!ch) return;
+  const msg: MessageRecord = {
+    id: crypto.randomUUID(),
+    scopeType: 'channel',
+    targetId: ch.id,
+    authorId: actorId,
+    content,
+    reactions: [],
+    pinned: false,
+    createdAt: new Date().toISOString(),
+  };
+  const key = messageBucketKey('channel', ch.id);
+  if (!db.messages[key]) db.messages[key] = [];
+  db.messages[key].push(msg);
+  if (db.messages[key].length > 500) {
+    db.messages[key] = db.messages[key].slice(-500);
+  }
+  broadcastToUsers(
+    srv.members.map((m) => m.userId),
+    { type: 'message:created', message: msg },
+  );
+}
+
+function drawGiveawayWinners(giveaway: GiveawayRecord): boolean {
+  if (giveaway.status === 'ended') return false;
+  const pool = Array.from(new Set(giveaway.entrantIds || [])).filter((id) => Boolean(db.users[id]));
+  const count = Math.min(Math.max(1, giveaway.winnerCount), pool.length);
+  const winners: string[] = [];
+  const mutable = [...pool];
+  for (let i = 0; i < count; i++) {
+    const pickIdx = crypto.randomInt(0, mutable.length);
+    winners.push(mutable.splice(pickIdx, 1)[0]);
+  }
+  giveaway.status = 'ended';
+  giveaway.winnerIds = winners;
+
+  const winnerNames: string[] = [];
+  for (const wid of winners) {
+    const w = db.users[wid];
+    if (!w) continue;
+    w.sparks = (typeof w.sparks === 'number' ? w.sparks : 0) + giveaway.rewardSparks;
+    winnerNames.push(w.displayName);
+    broadcastToAll({ type: 'user:updated', user: sanitizePublicUser(w) });
+    broadcastToUsers([w.id], { type: 'economy:sparks', sparks: w.sparks });
+  }
+
+  const actorId = db.users[giveaway.createdBy]
+    ? giveaway.createdBy
+    : Object.values(db.users).find((u) => isAppOwner(u))?.id || winners[0] || '';
+  if (actorId && giveaway.serverId && giveaway.channelId) {
+    const announcement =
+      winnerNames.length > 0
+        ? `Giveaway ended: "${giveaway.title}" — Congratulations to ${winnerNames.join(', ')} for winning ${giveaway.rewardSparks} Sparks!`
+        : `Giveaway ended: "${giveaway.title}" — No entries were received.`;
+    postSystemAnnouncement(giveaway.serverId, giveaway.channelId, actorId, announcement);
+  }
+
+  saveDatabase(db);
+  broadcastToAll({ type: 'giveaway:updated', giveaway });
+  return true;
+}
+
 function buildUserBootstrap(user: UserRecord) {
   const servers = Object.values(db.servers).filter((s) => isMember(s, user.id));
   const friendships = Object.values(db.friendships).filter(
@@ -286,7 +418,7 @@ function buildUserBootstrap(user: UserRecord) {
   );
   const dmThreads = Object.values(db.dmThreads).filter((t) => t.participantIds.includes(user.id));
 
-  // Collect all relevant users (members of user's servers, friends, DM partners, self)
+  // Collect all relevant users (members of user's servers, friends, DM partners, giveaway winners, self)
   const visibleUserIds = new Set<string>([user.id]);
   for (const server of servers) {
     for (const member of server.members) {
@@ -301,6 +433,16 @@ function buildUserBootstrap(user: UserRecord) {
     visibleUserIds.add(t.participantIds[0]);
     visibleUserIds.add(t.participantIds[1]);
   }
+  for (const g of Object.values(db.giveaways || {})) {
+    for (const wid of g.winnerIds || []) {
+      visibleUserIds.add(wid);
+    }
+  }
+  if (isAppOwner(user)) {
+    for (const uid of Object.keys(db.users)) {
+      visibleUserIds.add(uid);
+    }
+  }
 
   const users: Record<string, ReturnType<typeof sanitizePublicUser>> = {};
   for (const uid of visibleUserIds) {
@@ -314,8 +456,10 @@ function buildUserBootstrap(user: UserRecord) {
     visiblePresence[uid] = presence[uid] || 'offline';
   }
 
+  const questProgress = Object.values(db.questProgress || {}).filter((p) => p.userId === user.id);
+
   return {
-    me: user,
+    me: buildAuthMe(user),
     users,
     servers,
     friendships,
@@ -328,6 +472,10 @@ function buildUserBootstrap(user: UserRecord) {
     },
     smtpConfigured: isSmtpConfigured(),
     officialServer: buildOfficialServerSummary(db),
+    shopItems: getSortedShopItems(),
+    quests: getVisibleQuests(user),
+    questProgress,
+    giveaways: getSortedGiveaways(),
   };
 }
 
@@ -745,13 +893,16 @@ app.patch('/api/profile', requireAuth, (req: AuthedRequest, res) => {
     if ((ALLOWED_FRAMES as readonly string[]).includes(frame)) {
       const requiresFlare = frame === 'solar' || frame === 'crimson' || frame === 'obsidian';
       const requiresBasic = frame === 'ember' || frame === 'mint';
-      if (requiresFlare && user.plan !== 'flare') {
-        res.status(403).json({ error: 'Upgrade to Flare to equip this avatar ring.' });
-        return;
-      }
-      if (requiresBasic && user.plan === 'free') {
-        res.status(403).json({ error: 'Activate Flare Basic or Flare to equip this avatar ring.' });
-        return;
+      const unlockedByShopOrOwner = frame === 'none' || ownsReward(user, 'frame', frame);
+      if (!unlockedByShopOrOwner) {
+        if (requiresFlare && user.plan !== 'flare') {
+          res.status(403).json({ error: 'Unlock this avatar ring in the Spark Shop.' });
+          return;
+        }
+        if (requiresBasic && user.plan === 'free') {
+          res.status(403).json({ error: 'Unlock this avatar ring in the Spark Shop.' });
+          return;
+        }
       }
       user.avatarFrame = frame;
     }
@@ -762,13 +913,16 @@ app.patch('/api/profile', requireAuth, (req: AuthedRequest, res) => {
     if ((ALLOWED_NAME_COLORS as readonly string[]).includes(color)) {
       const requiresFlare = color === 'gold' || color === 'sunset' || color === 'ice';
       const requiresBasic = color === 'ember' || color === 'mint';
-      if (requiresFlare && user.plan !== 'flare') {
-        res.status(403).json({ error: 'Upgrade to Flare to use this display name color.' });
-        return;
-      }
-      if (requiresBasic && user.plan === 'free') {
-        res.status(403).json({ error: 'Activate Flare Basic or Flare to use this name color.' });
-        return;
+      const unlockedByShopOrOwner = color === 'default' || ownsReward(user, 'name_color', color);
+      if (!unlockedByShopOrOwner) {
+        if (requiresFlare && user.plan !== 'flare') {
+          res.status(403).json({ error: 'Unlock this display name color in the Spark Shop.' });
+          return;
+        }
+        if (requiresBasic && user.plan === 'free') {
+          res.status(403).json({ error: 'Unlock this display name color in the Spark Shop.' });
+          return;
+        }
       }
       user.nameColor = color;
     }
@@ -777,16 +931,26 @@ app.patch('/api/profile', requireAuth, (req: AuthedRequest, res) => {
   if (body.bannerGradient !== undefined) {
     const grad = String(body.bannerGradient);
     if ((ALLOWED_GRADIENTS as readonly string[]).includes(grad)) {
-      if (grad !== 'none' && user.plan === 'free') {
-        res.status(403).json({ error: 'Gradient profile banners require Flare Basic or Flare.' });
+      const unlockedByShopOrOwner = grad === 'none' || ownsReward(user, 'banner', grad);
+      if (!unlockedByShopOrOwner && user.plan === 'free') {
+        res.status(403).json({ error: 'Unlock this banner gradient in the Spark Shop.' });
         return;
       }
       user.bannerGradient = grad;
     }
   }
 
+  if (body.profileBadge !== undefined) {
+    const badge = String(body.profileBadge).trim().slice(0, 20);
+    if (badge !== '' && !ownsReward(user, 'badge', badge)) {
+      res.status(403).json({ error: 'Unlock this badge in the Spark Shop first.' });
+      return;
+    }
+    user.profileBadge = badge;
+  }
+
   if (body.bio !== undefined) {
-    const maxBio = user.plan === 'flare' ? 380 : 190;
+    const maxBio = user.plan === 'flare' || isAppOwner(user) ? 380 : 190;
     user.bio = String(body.bio).trim().slice(0, maxBio);
   }
 
@@ -819,53 +983,495 @@ app.patch('/api/profile', requireAuth, (req: AuthedRequest, res) => {
     status: onlineIds.has(user.id) ? user.status : 'offline',
   });
 
-  res.json({ me: user, user: publicUser });
+  res.json({ me: buildAuthMe(user), user: publicUser });
 });
 
-// Flare membership plan switching (preview unlock, persisted per account)
-app.post('/api/flare/plan', requireAuth, (req: AuthedRequest, res) => {
+// Flare membership plan switching (locked until live payment links are connected)
+app.post('/api/flare/plan', requireAuth, (_req: AuthedRequest, res) => {
+  res.status(403).json({ error: 'Strike Flare is coming soon.' });
+});
+
+// ===== Sparks Economy: Shop, Quests, Giveaways & Owner Controls =====
+
+function requireOwner(req: AuthedRequest, res: Response, next: NextFunction): void {
+  const user = req.authUser;
+  if (!user || !isAppOwner(user)) {
+    res.status(403).json({ error: 'Only the Strike app owner can perform this action.' });
+    return;
+  }
+  next();
+}
+
+function broadcastQuestsState(): void {
+  const allQuests = Object.values(db.quests || {}).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const activeQuests = allQuests.filter((q) => q.active);
+  for (const client of wsClients) {
+    if (client.socket.readyState !== WebSocket.OPEN) continue;
+    const u = db.users[client.userId];
+    if (!u) continue;
+    sendJson(client.socket, {
+      type: 'quest:updated',
+      quests: isAppOwner(u) ? allQuests : activeQuests,
+    });
+  }
+}
+
+app.get('/api/economy', requireAuth, (req: AuthedRequest, res) => {
   const user = req.authUser!;
-  const plan = req.body?.plan as FlarePlan;
-  if (plan !== 'free' && plan !== 'flare_basic' && plan !== 'flare') {
-    res.status(400).json({ error: 'Invalid Flare plan.' });
+  const questProgress = Object.values(db.questProgress || {}).filter((p) => p.userId === user.id);
+  res.json({
+    me: buildAuthMe(user),
+    shopItems: getSortedShopItems(),
+    quests: getVisibleQuests(user),
+    questProgress,
+    giveaways: getSortedGiveaways(),
+  });
+});
+
+// Buy a Spark Shop item (owner has unlimited Sparks)
+app.post('/api/shop/:itemId/buy', requireAuth, (req: AuthedRequest, res) => {
+  const user = req.authUser!;
+  const item = db.shopItems?.[req.params.itemId];
+  if (!item) {
+    res.status(404).json({ error: 'Shop item not found.' });
+    return;
+  }
+  user.ownedItemIds = Array.isArray(user.ownedItemIds) ? user.ownedItemIds : [];
+  user.sparks = typeof user.sparks === 'number' ? user.sparks : 0;
+
+  if (user.ownedItemIds.includes(item.id)) {
+    res.status(400).json({ error: 'You already own this item.' });
     return;
   }
 
-  user.plan = plan;
-  if (plan === 'flare') {
-    const used = user.boostedServerIds?.length || 0;
-    user.availableBoosts = Math.max(0, 2 - used);
-  } else {
-    // Release active boosts when downgrading below Flare
-    for (const sid of user.boostedServerIds || []) {
-      const srv = db.servers[sid];
-      if (srv) {
-        srv.boostedBy = srv.boostedBy.filter((id) => id !== user.id);
-        srv.boosts = srv.boostedBy.length;
-        broadcastToServer(srv.id, { type: 'server:updated', server: srv });
-      }
+  const owner = isAppOwner(user);
+  if (!owner) {
+    if (user.sparks < item.cost) {
+      res.status(400).json({
+        error: `You need ${item.cost - user.sparks} more Sparks to buy ${item.name}.`,
+      });
+      return;
     }
-    user.boostedServerIds = [];
-    user.availableBoosts = 0;
-    if (plan === 'free') {
-      user.avatarFrame = 'none';
-      user.nameColor = 'default';
-      user.bannerGradient = 'none';
-      user.bio = user.bio.slice(0, 190);
-    } else {
-      if (user.avatarFrame === 'solar' || user.avatarFrame === 'crimson' || user.avatarFrame === 'obsidian') {
-        user.avatarFrame = 'ember';
-      }
-      if (user.nameColor === 'gold' || user.nameColor === 'sunset' || user.nameColor === 'ice') {
-        user.nameColor = 'ember';
-      }
-    }
+    user.sparks -= item.cost;
+  }
+
+  user.ownedItemIds.push(item.id);
+
+  // Auto-equip newly bought item for instant satisfaction
+  if (item.category === 'frame' && (ALLOWED_FRAMES as readonly string[]).includes(item.rewardValue)) {
+    user.avatarFrame = item.rewardValue;
+  } else if (
+    item.category === 'name_color' &&
+    (ALLOWED_NAME_COLORS as readonly string[]).includes(item.rewardValue)
+  ) {
+    user.nameColor = item.rewardValue;
+  } else if (item.category === 'banner' && (ALLOWED_GRADIENTS as readonly string[]).includes(item.rewardValue)) {
+    user.bannerGradient = item.rewardValue;
+  } else if (item.category === 'badge') {
+    user.profileBadge = item.rewardValue;
   }
 
   saveDatabase(db);
   const publicUser = sanitizePublicUser(user);
   broadcastToAll({ type: 'user:updated', user: publicUser });
-  res.json({ me: user, user: publicUser });
+  res.json({ me: buildAuthMe(user), user: publicUser, item });
+});
+
+// Owner: add Spark Shop item
+app.post('/api/owner/shop', requireAuth, requireOwner, (req: AuthedRequest, res) => {
+  const user = req.authUser!;
+  const name = String(req.body?.name || '').trim().slice(0, 40);
+  const description = String(req.body?.description || '').trim().slice(0, 160);
+  const category = String(req.body?.category || '') as ShopItemCategory;
+  const rawReward = String(req.body?.rewardValue || '').trim();
+  const cost = Math.round(Number(req.body?.cost));
+
+  if (name.length < 2) {
+    res.status(400).json({ error: 'Item name must be at least 2 characters.' });
+    return;
+  }
+  if (!['frame', 'name_color', 'banner', 'badge'].includes(category)) {
+    res.status(400).json({ error: 'Select a valid item category.' });
+    return;
+  }
+  if (!Number.isFinite(cost) || cost < 0 || cost > 1_000_000) {
+    res.status(400).json({ error: 'Enter a Spark cost between 0 and 1,000,000.' });
+    return;
+  }
+  if (category === 'frame' && !(ALLOWED_FRAMES as readonly string[]).includes(rawReward)) {
+    res.status(400).json({ error: 'Choose a valid avatar frame style.' });
+    return;
+  }
+  if (category === 'name_color' && !(ALLOWED_NAME_COLORS as readonly string[]).includes(rawReward)) {
+    res.status(400).json({ error: 'Choose a valid display name color.' });
+    return;
+  }
+  if (category === 'banner' && !(ALLOWED_GRADIENTS as readonly string[]).includes(rawReward)) {
+    res.status(400).json({ error: 'Choose a valid banner gradient.' });
+    return;
+  }
+  const rewardValue = category === 'badge' ? rawReward.slice(0, 20) : rawReward;
+  if (category === 'badge' && rewardValue.length < 2) {
+    res.status(400).json({ error: 'Badge label must be 2–20 characters.' });
+    return;
+  }
+
+  const item: ShopItemRecord = {
+    id: `shop-${crypto.randomUUID()}`,
+    name,
+    description: description || `Unlocked with Sparks in the Strike shop.`,
+    category,
+    rewardValue,
+    cost,
+    createdBy: user.id,
+    createdAt: new Date().toISOString(),
+  };
+  if (!db.shopItems) db.shopItems = {};
+  db.shopItems[item.id] = item;
+  saveDatabase(db);
+
+  const shopItems = getSortedShopItems();
+  broadcastToAll({ type: 'shop:updated', shopItems });
+  res.status(201).json({ item, shopItems });
+});
+
+// Owner: remove Spark Shop item
+app.delete('/api/owner/shop/:itemId', requireAuth, requireOwner, (req: AuthedRequest, res) => {
+  const itemId = req.params.itemId;
+  if (!db.shopItems?.[itemId]) {
+    res.status(404).json({ error: 'Shop item not found.' });
+    return;
+  }
+  delete db.shopItems[itemId];
+  saveDatabase(db);
+
+  const shopItems = getSortedShopItems();
+  broadcastToAll({ type: 'shop:updated', shopItems });
+  res.json({ shopItems });
+});
+
+// Owner: create Quest
+app.post('/api/owner/quests', requireAuth, requireOwner, (req: AuthedRequest, res) => {
+  const user = req.authUser!;
+  const title = String(req.body?.title || '').trim().slice(0, 60);
+  const gameName = String(req.body?.gameName || '').trim().slice(0, 40);
+  const description = String(req.body?.description || '').trim().slice(0, 240);
+  const durationMinutes = Math.round(Number(req.body?.durationMinutes));
+  const rewardSparks = Math.round(Number(req.body?.rewardSparks));
+  const actionUrl = isSafeHttpUrl(req.body?.actionUrl);
+
+  if (title.length < 2 || gameName.length < 2) {
+    res.status(400).json({ error: 'Enter both a quest title and a game name.' });
+    return;
+  }
+  if (!Number.isFinite(durationMinutes) || durationMinutes < 1 || durationMinutes > 240) {
+    res.status(400).json({ error: 'Duration must be between 1 and 240 minutes.' });
+    return;
+  }
+  if (!Number.isFinite(rewardSparks) || rewardSparks < 1 || rewardSparks > 100_000) {
+    res.status(400).json({ error: 'Reward must be between 1 and 100,000 Sparks.' });
+    return;
+  }
+
+  const quest: QuestRecord = {
+    id: crypto.randomUUID(),
+    title,
+    gameName,
+    description: description || `Play ${gameName} for ${durationMinutes} minute${durationMinutes === 1 ? '' : 's'} to earn ${rewardSparks} Sparks.`,
+    durationMinutes,
+    rewardSparks,
+    actionUrl,
+    active: true,
+    createdBy: user.id,
+    createdAt: new Date().toISOString(),
+  };
+
+  if (!db.quests) db.quests = {};
+  db.quests[quest.id] = quest;
+  saveDatabase(db);
+  broadcastQuestsState();
+  res.status(201).json({ quest, quests: getVisibleQuests(user) });
+});
+
+// Owner: update Quest (toggle active / edit fields)
+app.patch('/api/owner/quests/:questId', requireAuth, requireOwner, (req: AuthedRequest, res) => {
+  const user = req.authUser!;
+  const quest = db.quests?.[req.params.questId];
+  if (!quest) {
+    res.status(404).json({ error: 'Quest not found.' });
+    return;
+  }
+  if (req.body?.title !== undefined) {
+    const val = String(req.body.title).trim().slice(0, 60);
+    if (val.length >= 2) quest.title = val;
+  }
+  if (req.body?.gameName !== undefined) {
+    const val = String(req.body.gameName).trim().slice(0, 40);
+    if (val.length >= 2) quest.gameName = val;
+  }
+  if (req.body?.description !== undefined) {
+    quest.description = String(req.body.description).trim().slice(0, 240);
+  }
+  if (req.body?.durationMinutes !== undefined) {
+    const val = Math.round(Number(req.body.durationMinutes));
+    if (Number.isFinite(val) && val >= 1 && val <= 240) quest.durationMinutes = val;
+  }
+  if (req.body?.rewardSparks !== undefined) {
+    const val = Math.round(Number(req.body.rewardSparks));
+    if (Number.isFinite(val) && val >= 1 && val <= 100_000) quest.rewardSparks = val;
+  }
+  if (req.body?.actionUrl !== undefined) {
+    quest.actionUrl = isSafeHttpUrl(req.body.actionUrl);
+  }
+  if (req.body?.active !== undefined) {
+    quest.active = Boolean(req.body.active);
+  }
+
+  saveDatabase(db);
+  broadcastQuestsState();
+  res.json({ quest, quests: getVisibleQuests(user) });
+});
+
+// Owner: delete Quest
+app.delete('/api/owner/quests/:questId', requireAuth, requireOwner, (req: AuthedRequest, res) => {
+  const user = req.authUser!;
+  const questId = req.params.questId;
+  if (!db.quests?.[questId]) {
+    res.status(404).json({ error: 'Quest not found.' });
+    return;
+  }
+  delete db.quests[questId];
+  if (db.questProgress) {
+    for (const [key, prog] of Object.entries(db.questProgress)) {
+      if (prog.questId === questId) delete db.questProgress[key];
+    }
+  }
+  saveDatabase(db);
+  broadcastQuestsState();
+  res.json({ quests: getVisibleQuests(user) });
+});
+
+// Member: start a Quest timer
+app.post('/api/quests/:questId/start', requireAuth, (req: AuthedRequest, res) => {
+  const user = req.authUser!;
+  const quest = db.quests?.[req.params.questId];
+  if (!quest || !quest.active) {
+    res.status(404).json({ error: 'This quest is not currently active.' });
+    return;
+  }
+  if (!db.questProgress) db.questProgress = {};
+  const key = `${user.id}__${quest.id}`;
+  let progress = db.questProgress[key];
+  if (!progress) {
+    progress = {
+      questId: quest.id,
+      userId: user.id,
+      startedAt: new Date().toISOString(),
+    };
+    db.questProgress[key] = progress;
+    saveDatabase(db);
+  }
+  res.json({ progress });
+});
+
+// Member: claim Quest Sparks reward after duration elapses
+app.post('/api/quests/:questId/claim', requireAuth, (req: AuthedRequest, res) => {
+  const user = req.authUser!;
+  const quest = db.quests?.[req.params.questId];
+  if (!quest) {
+    res.status(404).json({ error: 'Quest not found.' });
+    return;
+  }
+  const key = `${user.id}__${quest.id}`;
+  const progress: QuestProgressRecord | undefined = db.questProgress?.[key];
+  if (!progress) {
+    res.status(400).json({ error: 'Start this quest before claiming the reward.' });
+    return;
+  }
+  if (progress.claimedAt) {
+    res.status(400).json({ error: 'You already claimed the reward for this quest.' });
+    return;
+  }
+  const requiredMs = quest.durationMinutes * 60 * 1000;
+  const elapsedMs = Date.now() - Date.parse(progress.startedAt);
+  if (elapsedMs < requiredMs) {
+    const remainingSec = Math.ceil((requiredMs - elapsedMs) / 1000);
+    res.status(400).json({
+      error: `Keep going! ${remainingSec}s remaining before you can claim ${quest.rewardSparks} Sparks.`,
+      remainingSec,
+    });
+    return;
+  }
+
+  progress.claimedAt = new Date().toISOString();
+  user.sparks = (typeof user.sparks === 'number' ? user.sparks : 0) + quest.rewardSparks;
+  saveDatabase(db);
+
+  const publicUser = sanitizePublicUser(user);
+  broadcastToAll({ type: 'user:updated', user: publicUser });
+  res.json({
+    me: buildAuthMe(user),
+    user: publicUser,
+    progress,
+    earned: quest.rewardSparks,
+  });
+});
+
+// Owner: start a Giveaway
+app.post('/api/owner/giveaways', requireAuth, requireOwner, (req: AuthedRequest, res) => {
+  const user = req.authUser!;
+  const title = String(req.body?.title || '').trim().slice(0, 80);
+  const description = String(req.body?.description || '').trim().slice(0, 240);
+  const rewardSparks = Math.round(Number(req.body?.rewardSparks));
+  const winnerCount = Math.round(Number(req.body?.winnerCount || 1));
+  const durationMinutes = Math.round(Number(req.body?.durationMinutes));
+  const serverId = typeof req.body?.serverId === 'string' && db.servers[req.body.serverId] ? req.body.serverId : undefined;
+  const channelId =
+    serverId &&
+    typeof req.body?.channelId === 'string' &&
+    db.servers[serverId].channels.some((c) => c.id === req.body.channelId && c.type === 'text')
+      ? req.body.channelId
+      : undefined;
+
+  if (title.length < 2) {
+    res.status(400).json({ error: 'Giveaway title must be at least 2 characters.' });
+    return;
+  }
+  if (!Number.isFinite(rewardSparks) || rewardSparks < 1 || rewardSparks > 1_000_000) {
+    res.status(400).json({ error: 'Prize must be between 1 and 1,000,000 Sparks.' });
+    return;
+  }
+  if (!Number.isFinite(winnerCount) || winnerCount < 1 || winnerCount > 20) {
+    res.status(400).json({ error: 'Winners must be between 1 and 20.' });
+    return;
+  }
+  if (!Number.isFinite(durationMinutes) || durationMinutes < 1 || durationMinutes > 43_200) {
+    res.status(400).json({ error: 'Duration must be between 1 minute and 30 days.' });
+    return;
+  }
+
+  const now = Date.now();
+  const giveaway: GiveawayRecord = {
+    id: crypto.randomUUID(),
+    title,
+    description: description || `Enter now for a chance to win ${rewardSparks} Sparks!`,
+    serverId,
+    channelId,
+    rewardSparks,
+    winnerCount,
+    endsAt: new Date(now + durationMinutes * 60 * 1000).toISOString(),
+    status: 'active',
+    entrantIds: [],
+    winnerIds: [],
+    createdBy: user.id,
+    createdAt: new Date(now).toISOString(),
+  };
+
+  if (!db.giveaways) db.giveaways = {};
+  db.giveaways[giveaway.id] = giveaway;
+
+  if (serverId && channelId) {
+    postSystemAnnouncement(
+      serverId,
+      channelId,
+      user.id,
+      `New Giveaway: "${title}" — ${rewardSparks} Sparks × ${winnerCount} winner${winnerCount === 1 ? '' : 's'}! Open the Giveaways tab in Strike to enter.`,
+    );
+  }
+
+  saveDatabase(db);
+  broadcastToAll({ type: 'giveaway:updated', giveaway });
+  res.status(201).json({ giveaway, giveaways: getSortedGiveaways() });
+});
+
+// Member: enter an active Giveaway
+app.post('/api/giveaways/:giveawayId/enter', requireAuth, (req: AuthedRequest, res) => {
+  const user = req.authUser!;
+  const giveaway = db.giveaways?.[req.params.giveawayId];
+  if (!giveaway) {
+    res.status(404).json({ error: 'Giveaway not found.' });
+    return;
+  }
+  if (giveaway.status !== 'active' || Date.parse(giveaway.endsAt) <= Date.now()) {
+    res.status(400).json({ error: 'This giveaway has already ended.' });
+    return;
+  }
+  giveaway.entrantIds = Array.isArray(giveaway.entrantIds) ? giveaway.entrantIds : [];
+  if (!giveaway.entrantIds.includes(user.id)) {
+    giveaway.entrantIds.push(user.id);
+    saveDatabase(db);
+    broadcastToAll({ type: 'giveaway:updated', giveaway });
+  }
+  res.json({ giveaway });
+});
+
+// Owner: draw Giveaway winners immediately
+app.post('/api/owner/giveaways/:giveawayId/draw', requireAuth, requireOwner, (req: AuthedRequest, res) => {
+  const giveaway = db.giveaways?.[req.params.giveawayId];
+  if (!giveaway) {
+    res.status(404).json({ error: 'Giveaway not found.' });
+    return;
+  }
+  if (giveaway.status === 'ended') {
+    res.status(400).json({ error: 'Winners have already been drawn for this giveaway.' });
+    return;
+  }
+  drawGiveawayWinners(giveaway);
+  res.json({ giveaway, giveaways: getSortedGiveaways() });
+});
+
+// Owner: delete Giveaway
+app.delete('/api/owner/giveaways/:giveawayId', requireAuth, requireOwner, (req: AuthedRequest, res) => {
+  const giveawayId = req.params.giveawayId;
+  if (!db.giveaways?.[giveawayId]) {
+    res.status(404).json({ error: 'Giveaway not found.' });
+    return;
+  }
+  delete db.giveaways[giveawayId];
+  saveDatabase(db);
+  broadcastToAll({ type: 'giveaway:deleted', giveawayId });
+  res.json({ ok: true, giveaways: getSortedGiveaways() });
+});
+
+// Owner: grant or adjust Sparks for any member
+app.post('/api/owner/sparks/grant', requireAuth, requireOwner, (req: AuthedRequest, res) => {
+  const rawUserId = typeof req.body?.userId === 'string' ? req.body.userId.trim() : '';
+  const rawQuery = typeof req.body?.query === 'string' ? req.body.query.trim().toLowerCase() : '';
+  const amount = Math.round(Number(req.body?.amount));
+
+  if (!Number.isFinite(amount) || amount === 0 || Math.abs(amount) > 1_000_000) {
+    res.status(400).json({ error: 'Enter a non-zero Spark amount between -1,000,000 and 1,000,000.' });
+    return;
+  }
+
+  let target: UserRecord | undefined;
+  if (rawUserId && db.users[rawUserId]) {
+    target = db.users[rawUserId];
+  } else if (rawQuery) {
+    if (rawQuery.includes('@')) {
+      target = Object.values(db.users).find((u) => u.email.toLowerCase() === rawQuery);
+    } else if (rawQuery.includes('#')) {
+      const [name, tag] = rawQuery.split('#');
+      target = Object.values(db.users).find((u) => u.username === name.trim() && u.tag === tag.trim());
+    } else {
+      target = Object.values(db.users).find(
+        (u) => u.username === rawQuery || u.displayName.toLowerCase() === rawQuery,
+      );
+    }
+  }
+
+  if (!target) {
+    res.status(404).json({ error: 'Could not find that member.' });
+    return;
+  }
+
+  target.sparks = Math.max(0, (typeof target.sparks === 'number' ? target.sparks : 0) + amount);
+  saveDatabase(db);
+
+  const publicUser = sanitizePublicUser(target);
+  broadcastToAll({ type: 'user:updated', user: publicUser });
+  broadcastToUsers([target.id], { type: 'economy:sparks', sparks: target.sparks });
+  res.json({ user: publicUser, sparks: target.sparks });
 });
 
 // Server boost toggle (Flare perk)
@@ -903,7 +1509,7 @@ app.post('/api/servers/:serverId/boost', requireAuth, (req: AuthedRequest, res) 
   const publicUser = sanitizePublicUser(user);
   broadcastToServer(server.id, { type: 'server:updated', server });
   broadcastToAll({ type: 'user:updated', user: publicUser });
-  res.json({ server, me: user, user: publicUser });
+  res.json({ server, me: buildAuthMe(user), user: publicUser });
 });
 
 // Servers: create

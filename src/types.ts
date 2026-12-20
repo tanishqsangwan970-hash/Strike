@@ -19,12 +19,16 @@ export interface PublicUser {
   plan: FlarePlan;
   availableBoosts: number;
   boostedServerIds: string[];
+  ownedItemIds?: string[];
+  profileBadge?: string;
+  isOwner?: boolean;
   profileCompleted: boolean;
   createdAt: string;
 }
 
 export interface AuthUser extends PublicUser {
   email: string;
+  sparks?: number;
 }
 
 export interface ServerRolePermissions {
@@ -177,6 +181,55 @@ export interface OfficialServerSummary {
   memberCount: number;
 }
 
+export type ShopItemCategory = 'frame' | 'name_color' | 'banner' | 'badge';
+
+export interface ShopItem {
+  id: string;
+  name: string;
+  description: string;
+  category: ShopItemCategory;
+  rewardValue: string;
+  cost: number;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface Quest {
+  id: string;
+  title: string;
+  gameName: string;
+  description: string;
+  durationMinutes: number;
+  rewardSparks: number;
+  actionUrl?: string;
+  active: boolean;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface QuestProgress {
+  questId: string;
+  userId: string;
+  startedAt: string;
+  claimedAt?: string;
+}
+
+export interface Giveaway {
+  id: string;
+  title: string;
+  description: string;
+  serverId?: string;
+  channelId?: string;
+  rewardSparks: number;
+  winnerCount: number;
+  endsAt: string;
+  status: 'active' | 'ended';
+  entrantIds: string[];
+  winnerIds: string[];
+  createdBy: string;
+  createdAt: string;
+}
+
 export interface BootstrapPayload {
   token?: string;
   me: AuthUser;
@@ -192,6 +245,10 @@ export interface BootstrapPayload {
   };
   smtpConfigured: boolean;
   officialServer?: OfficialServerSummary | null;
+  shopItems?: ShopItem[];
+  quests?: Quest[];
+  questProgress?: QuestProgress[];
+  giveaways?: Giveaway[];
 }
 
 export const STRIKE_LOGO_URL = '/assets/aistudio/Orange_S_Chat_App_Icon_6f8377dd.png';

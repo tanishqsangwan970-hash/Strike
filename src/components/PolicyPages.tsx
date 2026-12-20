@@ -287,17 +287,27 @@ export function PricingSection({
                 </ul>
               </div>
 
-              <button
-                type="button"
-                onClick={onCtaClick}
-                className={`w-full h-10 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap ${
-                  isFlagship
-                    ? 'bg-[#EF5338] hover:bg-[#DC482E] text-white'
-                    : 'bg-white/[0.08] hover:bg-white/[0.14] text-white'
-                }`}
-              >
-                {ctaLabel}
-              </button>
+              {tier.id === 'free' ? (
+                <button
+                  type="button"
+                  onClick={onCtaClick}
+                  className="w-full h-10 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap bg-white/[0.08] hover:bg-white/[0.14] text-white"
+                >
+                  {ctaLabel}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled
+                  className={`w-full h-10 rounded-lg text-sm font-semibold whitespace-nowrap cursor-not-allowed ${
+                    isFlagship
+                      ? 'bg-[#EF5338]/25 text-[#F4B4A9] border border-[#EF5338]/35'
+                      : 'bg-white/[0.06] text-[#9AA3B5] border border-white/[0.08]'
+                  }`}
+                >
+                  Coming soon
+                </button>
+              )}
             </div>
           );
         })}

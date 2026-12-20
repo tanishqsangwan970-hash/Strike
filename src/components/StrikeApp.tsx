@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Award,
   ChevronDown,
   Compass,
   Crown,
   Flame,
+  Gift,
   Hash,
   HeadphoneOff,
   LogOut,
@@ -13,6 +15,9 @@ import {
   Rocket,
   Settings,
   Shield,
+  ShoppingBag,
+  Sparkles,
+  Target,
   UserPlus,
   Users,
   Volume2,
@@ -27,12 +32,16 @@ import {
   Friendship,
   getNameColorClass,
   getServerBoostLevel,
+  Giveaway,
   Message,
   OfficialServerSummary,
   PolicyPageId,
   PresenceStatus,
   PublicUser,
+  Quest,
+  QuestProgress,
   Server,
+  ShopItem,
   STATUS_LABELS,
   VoiceParticipant,
 } from '../types';
@@ -47,6 +56,7 @@ import {
   InviteModal,
 } from './ServerModal';
 import { ServerSettingsView } from './ServerSettingsView';
+import { SparksHubView, SparksTab } from './SparksHubView';
 import { VoicePanel } from './VoicePanel';
 
 interface StrikeAppProps {
@@ -74,6 +84,12 @@ export function StrikeApp({
   const [officialServer, setOfficialServer] = useState<OfficialServerSummary | null>(
     initialData.officialServer || null,
   );
+  const [shopItems, setShopItems] = useState<ShopItem[]>(initialData.shopItems || []);
+  const [quests, setQuests] = useState<Quest[]>(initialData.quests || []);
+  const [questProgress, setQuestProgress] = useState<QuestProgress[]>(
+    initialData.questProgress || [],
+  );
+  const [giveaways, setGiveaways] = useState<Giveaway[]>(initialData.giveaways || []);
 
   // Navigation state
   const [activeServerId, setActiveServerId] = useState<string>(
@@ -83,7 +99,9 @@ export function StrikeApp({
     initialData.servers[0]?.channels.find((c) => c.type === 'text')?.id || '',
   );
   const [activeDmId, setActiveDmId] = useState<string | null>(null);
-  const [homeTab, setHomeTab] = useState<'friends' | 'flare'>('friends');
+  const [homeTab, setHomeTab] = useState<
+    'friends' | 'flare' | 'sparks_shop' | 'sparks_quests' | 'sparks_giveaways' | 'sparks_owner'
+  >('friends');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [memberListOpen, setMemberListOpen] = useState(true);
   const [serverMenuOpen, setServerMenuOpen] = useState(false);
@@ -273,6 +291,34 @@ export function StrikeApp({
           setUsers((prev) => ({ ...prev, ...(event.users as Record<string, PublicUser>) }));
         }
         setDmThreads((prev) => (prev.some((x) => x.id === t.id) ? prev : [t, ...prev]));
+        return;
+      }
+
+      if (type === 'shop:updated' && Array.isArray(event.shopItems)) {
+        setShopItems(event.shopItems as ShopItem[]);
+        return;
+      }
+
+      if (type === 'quest:updated' && Array.isArray(event.quests)) {
+        setQuests(event.quests as Quest[]);
+        return;
+      }
+
+      if (type === 'giveaway:updated' && event.giveaway) {
+        const g = event.giveaway as Giveaway;
+        setGiveaways((prev) =>
+          prev.some((x) => x.id === g.id) ? prev.map((x) => (x.id === g.id ? g : x)) : [g, ...prev],
+        );
+        return;
+      }
+
+      if (type === 'giveaway:deleted' && typeof event.giveawayId === 'string') {
+        setGiveaways((prev) => prev.filter((x) => x.id !== event.giveawayId));
+        return;
+      }
+
+      if (type === 'economy:sparks' && typeof event.sparks === 'number') {
+        setMe((cur) => ({ ...cur, sparks: event.sparks as number }));
       }
     });
 
@@ -834,6 +880,99 @@ export function StrikeApp({
                   )}
                 </button>
 
+                {/* Sparks Hub Navigation */}
+                <div className="pt-2 space-y-0.5">
+                  <div className="px-2 pb-0.5 flex items-center justify-between text-[11px] font-semibold text-[#6B7488]">
+                    <span className="inline-flex items-center gap-1">
+                      <Sparkles className="w-3 h-3 text-[#F59E0B]" />
+                      Sparks
+                    </span>
+                    <span className="text-[#FDE68A] tabular-nums">
+                      {me.isOwner ? '∞' : (me.sparks || 0).toLocaleString()}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveDmId(null);
+                      setHomeTab('sparks_shop');
+                      setMobileNavOpen(false);
+                    }}
+                    className={`w-full px-3 py-2 rounded-lg flex items-center gap-2.5 text-sm font-medium transition-colors ${
+                      !activeDmId && homeTab === 'sparks_shop'
+                        ? 'bg-[#F59E0B]/15 text-[#FDE68A]'
+                        : 'text-[#8B93A7] hover:text-white hover:bg-white/[0.04]'
+                    }`}
+                  >
+                    <ShoppingBag className="w-4 h-4 text-[#F59E0B]" />
+                    <span>Spark Shop</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveDmId(null);
+                      setHomeTab('sparks_quests');
+                      setMobileNavOpen(false);
+                    }}
+                    className={`w-full px-3 py-2 rounded-lg flex items-center justify-between text-sm font-medium transition-colors ${
+                      !activeDmId && homeTab === 'sparks_quests'
+                        ? 'bg-[#F59E0B]/15 text-[#FDE68A]'
+                        : 'text-[#8B93A7] hover:text-white hover:bg-white/[0.04]'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Target className="w-4 h-4 text-[#EF5338]" />
+                      <span>Quests</span>
+                    </span>
+                    {quests.filter((q) => q.active).length > 0 && (
+                      <span className="text-xs font-mono text-[#F59E0B] tabular-nums">
+                        {quests.filter((q) => q.active).length}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveDmId(null);
+                      setHomeTab('sparks_giveaways');
+                      setMobileNavOpen(false);
+                    }}
+                    className={`w-full px-3 py-2 rounded-lg flex items-center justify-between text-sm font-medium transition-colors ${
+                      !activeDmId && homeTab === 'sparks_giveaways'
+                        ? 'bg-[#F59E0B]/15 text-[#FDE68A]'
+                        : 'text-[#8B93A7] hover:text-white hover:bg-white/[0.04]'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Gift className="w-4 h-4 text-[#F59E0B]" />
+                      <span>Giveaways</span>
+                    </span>
+                    {giveaways.filter((g) => g.status === 'active').length > 0 && (
+                      <span className="text-xs font-mono text-[#4ADE80] tabular-nums">
+                        {giveaways.filter((g) => g.status === 'active').length}
+                      </span>
+                    )}
+                  </button>
+                  {me.isOwner && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveDmId(null);
+                        setHomeTab('sparks_owner');
+                        setMobileNavOpen(false);
+                      }}
+                      className={`w-full px-3 py-2 rounded-lg flex items-center gap-2.5 text-sm font-medium transition-colors ${
+                        !activeDmId && homeTab === 'sparks_owner'
+                          ? 'bg-[#EF5338]/20 text-white'
+                          : 'text-[#FDE68A] hover:text-white hover:bg-white/[0.04]'
+                      }`}
+                    >
+                      <Crown className="w-4 h-4 text-[#F59E0B]" />
+                      <span>Owner Panel</span>
+                    </button>
+                  )}
+                </div>
+
                 <div className="space-y-1 pt-2">
                   <div className="px-2 text-[11px] font-semibold text-[#6B7488]">
                     Direct messages
@@ -992,6 +1131,40 @@ export function StrikeApp({
             }}
             onOpenPolicy={onOpenPolicy}
           />
+        ) : homeTab.startsWith('sparks_') ? (
+          <SparksHubView
+            me={me}
+            users={users}
+            servers={servers}
+            shopItems={shopItems}
+            quests={quests}
+            questProgress={questProgress}
+            giveaways={giveaways}
+            activeTab={homeTab.replace('sparks_', '') as SparksTab}
+            onChangeTab={(tab) => setHomeTab(`sparks_${tab}` as typeof homeTab)}
+            onToggleMobileNav={() => setMobileNavOpen(true)}
+            onUserUpdated={(updatedMe, updatedUser) => {
+              setMe(updatedMe);
+              setUsers((prev) => ({ ...prev, [updatedUser.id]: updatedUser }));
+            }}
+            onShopItemsUpdated={(items) => setShopItems(items)}
+            onQuestsUpdated={(next) => setQuests(next)}
+            onQuestProgressUpdated={(prog) =>
+              setQuestProgress((prev) => {
+                const exists = prev.some((p) => p.questId === prog.questId);
+                return exists
+                  ? prev.map((p) => (p.questId === prog.questId ? prog : p))
+                  : [...prev, prog];
+              })
+            }
+            onGiveawayUpdated={(g) =>
+              setGiveaways((prev) =>
+                prev.some((x) => x.id === g.id) ? prev.map((x) => (x.id === g.id ? g : x)) : [g, ...prev],
+              )
+            }
+            onGiveawaysReplaced={(list) => setGiveaways(list)}
+            onPublicUserUpdated={(u) => setUsers((prev) => ({ ...prev, [u.id]: u }))}
+          />
         ) : (
           <FriendsView
             myUserId={me.id}
@@ -1101,13 +1274,18 @@ export function StrikeApp({
                     ringColor="border-[#161920]"
                   />
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1.5 min-w-0">
                       <span
                         className={`text-sm font-medium truncate ${getNameColorClass(user.nameColor)}`}
                       >
                         {user.displayName}
                       </span>
                       <FlareBadge plan={user.plan} size="xs" />
+                      {user.profileBadge && (
+                        <span className="inline-flex items-center gap-0.5 px-1 py-px rounded bg-[#F59E0B]/15 border border-[#F59E0B]/30 text-[9px] font-bold text-[#FDE68A] shrink-0">
+                          {user.profileBadge}
+                        </span>
+                      )}
                       {member.role === 'owner' && <Crown className="w-3.5 h-3.5 text-[#D97706] shrink-0" />}
                       {member.role === 'admin' && <Shield className="w-3.5 h-3.5 text-[#EF5338] shrink-0" />}
                     </div>
@@ -1192,13 +1370,25 @@ export function StrikeApp({
                   ringColor="border-[#181B23]"
                 />
               </div>
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1.5 flex-wrap">
                 <span
                   className={`font-[var(--font-display)] text-xl font-bold truncate ${getNameColorClass(inspectedUser.nameColor)}`}
                 >
                   {inspectedUser.displayName}
                 </span>
                 <FlareBadge plan={inspectedUser.plan} />
+                {inspectedUser.profileBadge && (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#F59E0B]/15 border border-[#F59E0B]/35 text-[10px] font-bold text-[#FDE68A]">
+                    <Award className="w-2.5 h-2.5" />
+                    {inspectedUser.profileBadge}
+                  </span>
+                )}
+                {inspectedUser.isOwner && (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#EF5338]/20 border border-[#EF5338]/40 text-[10px] font-bold text-[#FCA5A5]">
+                    <Crown className="w-2.5 h-2.5" />
+                    Owner
+                  </span>
+                )}
               </div>
               <div className="text-xs font-mono text-[#8B93A7]">
                 @{inspectedUser.username}#{inspectedUser.tag}
@@ -1246,6 +1436,7 @@ export function StrikeApp({
       {showProfileModal && (
         <ProfileSetupModal
           me={me}
+          shopItems={shopItems}
           presetAvatars={initialData.presets.avatars}
           presetBanners={initialData.presets.banners}
           isOnboarding={!me.profileCompleted}

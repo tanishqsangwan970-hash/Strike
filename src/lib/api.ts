@@ -4,14 +4,19 @@ import {
   Channel,
   DMThread,
   Friendship,
+  Giveaway,
   Message,
   MessageAttachment,
   OfficialServerSummary,
   PublicUser,
+  Quest,
+  QuestProgress,
   Server,
   ServerInvite,
   ServerRole,
   ServerRolePermissions,
+  ShopItem,
+  ShopItemCategory,
   UserStatus,
 } from '../types';
 
@@ -90,6 +95,7 @@ export const api = {
     nameColor?: string;
     bannerColor?: string;
     bannerGradient?: string;
+    profileBadge?: string;
     bio?: string;
     pronouns?: string;
     customStatus?: string;
@@ -99,6 +105,124 @@ export const api = {
     return request<{ me: AuthUser; user: PublicUser }>('/api/profile', {
       method: 'PATCH',
       body: JSON.stringify(patch),
+    });
+  },
+
+  getEconomy() {
+    return request<{
+      me: AuthUser;
+      shopItems: ShopItem[];
+      quests: Quest[];
+      questProgress: QuestProgress[];
+      giveaways: Giveaway[];
+    }>('/api/economy');
+  },
+
+  buyShopItem(itemId: string) {
+    return request<{ me: AuthUser; user: PublicUser; item: ShopItem }>(`/api/shop/${itemId}/buy`, {
+      method: 'POST',
+    });
+  },
+
+  createShopItem(payload: {
+    name: string;
+    description: string;
+    category: ShopItemCategory;
+    rewardValue: string;
+    cost: number;
+  }) {
+    return request<{ item: ShopItem; shopItems: ShopItem[] }>('/api/owner/shop', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteShopItem(itemId: string) {
+    return request<{ shopItems: ShopItem[] }>(`/api/owner/shop/${itemId}`, { method: 'DELETE' });
+  },
+
+  createQuest(payload: {
+    title: string;
+    gameName: string;
+    description: string;
+    durationMinutes: number;
+    rewardSparks: number;
+    actionUrl?: string;
+  }) {
+    return request<{ quest: Quest; quests: Quest[] }>('/api/owner/quests', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateQuest(
+    questId: string,
+    patch: Partial<{
+      title: string;
+      gameName: string;
+      description: string;
+      durationMinutes: number;
+      rewardSparks: number;
+      actionUrl: string;
+      active: boolean;
+    }>,
+  ) {
+    return request<{ quest: Quest; quests: Quest[] }>(`/api/owner/quests/${questId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  deleteQuest(questId: string) {
+    return request<{ quests: Quest[] }>(`/api/owner/quests/${questId}`, { method: 'DELETE' });
+  },
+
+  startQuest(questId: string) {
+    return request<{ progress: QuestProgress }>(`/api/quests/${questId}/start`, { method: 'POST' });
+  },
+
+  claimQuest(questId: string) {
+    return request<{ me: AuthUser; user: PublicUser; progress: QuestProgress; earned: number }>(
+      `/api/quests/${questId}/claim`,
+      { method: 'POST' },
+    );
+  },
+
+  createGiveaway(payload: {
+    title: string;
+    description: string;
+    rewardSparks: number;
+    winnerCount: number;
+    durationMinutes: number;
+    serverId?: string;
+    channelId?: string;
+  }) {
+    return request<{ giveaway: Giveaway; giveaways: Giveaway[] }>('/api/owner/giveaways', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  enterGiveaway(giveawayId: string) {
+    return request<{ giveaway: Giveaway }>(`/api/giveaways/${giveawayId}/enter`, { method: 'POST' });
+  },
+
+  drawGiveaway(giveawayId: string) {
+    return request<{ giveaway: Giveaway; giveaways: Giveaway[] }>(`/api/owner/giveaways/${giveawayId}/draw`, {
+      method: 'POST',
+    });
+  },
+
+  deleteGiveaway(giveawayId: string) {
+    return request<{ ok: boolean; giveaways: Giveaway[] }>(`/api/owner/giveaways/${giveawayId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  grantSparks(payload: { userId?: string; query?: string; amount: number }) {
+    return request<{ user: PublicUser; sparks: number }>('/api/owner/sparks/grant', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     });
   },
 

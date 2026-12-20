@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { Camera, Check, Lock, LogOut, Upload, X } from 'lucide-react';
+import { Award, Camera, Check, Lock, LogOut, Upload, X } from 'lucide-react';
 import { api, fileToDataUrl } from '../lib/api';
 import {
   AuthUser,
@@ -9,6 +9,8 @@ import {
   hasPlanAccess,
   NAME_COLORS,
   PublicUser,
+  ShopItem,
+  ShopItemCategory,
   STATUS_COLORS,
   STATUS_LABELS,
   UserStatus,
@@ -17,6 +19,7 @@ import { Avatar, FlareBadge } from './Avatar';
 
 interface ProfileSetupModalProps {
   me: AuthUser;
+  shopItems?: ShopItem[];
   presetAvatars: string[];
   presetBanners: string[];
   isOnboarding: boolean;
@@ -29,6 +32,7 @@ const STATUS_OPTIONS: UserStatus[] = ['online', 'idle', 'dnd', 'invisible'];
 
 export function ProfileSetupModal({
   me,
+  shopItems = [],
   presetAvatars,
   presetBanners,
   isOnboarding,
@@ -43,6 +47,7 @@ export function ProfileSetupModal({
   const [nameColor, setNameColor] = useState(me.nameColor || 'default');
   const [bannerColor, setBannerColor] = useState(me.bannerColor);
   const [bannerGradient, setBannerGradient] = useState(me.bannerGradient || 'none');
+  const [profileBadge, setProfileBadge] = useState(me.profileBadge || '');
   const [pronouns, setPronouns] = useState(me.pronouns);
   const [bio, setBio] = useState(me.bio);
   const [customStatus, setCustomStatus] = useState(me.customStatus);
@@ -51,6 +56,22 @@ export function ProfileSetupModal({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const fileRef = useRef<HTMLInputElement | null>(null);
+
+  const ownedItemIds = new Set(me.ownedItemIds || []);
+  const isOwner = Boolean(me.isOwner);
+  function hasShopUnlock(category: ShopItemCategory, rewardValue: string): boolean {
+    if (isOwner) return true;
+    return shopItems.some(
+      (item) => ownedItemIds.has(item.id) && item.category === category && item.rewardValue === rewardValue,
+    );
+  }
+  const availableBadges = Array.from(
+    new Set(
+      shopItems
+        .filter((item) => item.category === 'badge' && (isOwner || ownedItemIds.has(item.id)))
+        .map((item) => item.rewardValue),
+    ),
+  );
 
   async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -86,6 +107,7 @@ export function ProfileSetupModal({
         nameColor,
         bannerColor,
         bannerGradient,
+        profileBadge,
         pronouns: pronouns.trim(),
         bio: bio.trim(),
         customStatus: customStatus.trim(),
@@ -255,7 +277,7 @@ export function ProfileSetupModal({
               <textarea
                 id="profile-bio"
                 rows={2}
-                maxLength={me.plan === 'flare' ? 380 : 190}
+                maxLength={me.plan === 'flare' || isOwner ? 380 : 190}
                 placeholder="Tell friends what you are into."
                 value={bio}
                 onChange={(e) => setBio(e.target.value)}
@@ -267,7 +289,10 @@ export function ProfileSetupModal({
               <span className="text-sm font-medium text-[#CBD2DF]">Avatar ring</span>
               <div className="flex flex-wrap gap-1.5">
                 {AVATAR_FRAMES.map((frame) => {
-                  const unlocked = hasPlanAccess(me.plan, frame.minPlan);
+                  const unlocked =
+                    frame.id === 'none' ||
+                    hasPlanAccess(me.plan, frame.minPlan) ||
+                    hasShopUnlock('frame', frame.id);
                   return (
                     <button
                       key={frame.id}
@@ -294,7 +319,10 @@ export function ProfileSetupModal({
               <span className="text-sm font-medium text-[#CBD2DF]">Display name color</span>
               <div className="flex flex-wrap gap-1.5">
                 {NAME_COLORS.map((c) => {
-                  const unlocked = hasPlanAccess(me.plan, c.minPlan);
+                  const unlocked =
+                    c.id === 'default' ||
+                    hasPlanAccess(me.plan, c.minPlan) ||
+                    hasShopUnlock('name_color', c.id);
                   return (
                     <button
                       key={c.id}
@@ -341,7 +369,8 @@ export function ProfileSetupModal({
               </div>
               <div className="flex flex-wrap gap-1.5 pt-1">
                 {BANNER_GRADIENTS.filter((g) => g.id !== 'none').map((grad) => {
-                  const unlocked = hasPlanAccess(me.plan, grad.minPlan);
+                  const unlocked =
+                    hasPlanAccess(me.plan, grad.minPlan) || hasShopUnlock('banner', grad.value);
                   return (
                     <button
                       key={grad.id}
@@ -364,6 +393,40 @@ export function ProfileSetupModal({
                 })}
               </div>
             </div>
+
+            {availableBadges.length > 0 && (
+              <div className="space-y-2">
+                <span className="text-sm font-medium text-[#CBD2DF]">Profile badge</span>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setProfileBadge('')}
+                    className={`px-2.5 py-1.5 rounded-md text-xs font-medium border whitespace-nowrap ${
+                      profileBadge === ''
+                        ? 'border-[#EF5338] bg-[#EF5338]/15 text-white'
+                        : 'border-white/[0.08] bg-[#111318] text-[#8B93A7] hover:text-white'
+                    }`}
+                  >
+                    None
+                  </button>
+                  {availableBadges.map((badge) => (
+                    <button
+                      key={badge}
+                      type="button"
+                      onClick={() => setProfileBadge(badge)}
+                      className={`px-2.5 py-1.5 rounded-md text-xs font-semibold border inline-flex items-center gap-1 whitespace-nowrap ${
+                        profileBadge === badge
+                          ? 'border-[#F59E0B] bg-[#F59E0B]/15 text-[#FDE68A]'
+                          : 'border-white/[0.08] bg-[#111318] text-[#CBD2DF] hover:text-white'
+                      }`}
+                    >
+                      <Award className="w-3 h-3 text-[#F59E0B]" />
+                      <span>{badge}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div className="space-y-2">
               <span className="text-sm font-medium text-[#CBD2DF]">Online status</span>
@@ -419,13 +482,19 @@ export function ProfileSetupModal({
                     />
                   </div>
                   <div className="space-y-0.5">
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1.5 flex-wrap">
                       <span
                         className={`font-[var(--font-display)] text-lg font-bold truncate ${getNameColorClass(nameColor)}`}
                       >
                         {displayName || 'Your Name'}
                       </span>
                       <FlareBadge plan={me.plan} />
+                      {profileBadge && (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#F59E0B]/15 border border-[#F59E0B]/35 text-[10px] font-bold text-[#FDE68A]">
+                          <Award className="w-2.5 h-2.5" />
+                          {profileBadge}
+                        </span>
+                      )}
                     </div>
                     <div className="text-xs text-[#8B93A7] font-mono">
                       @{username || 'username'}#{me.tag}
