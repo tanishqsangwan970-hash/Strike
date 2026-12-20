@@ -236,9 +236,10 @@ export interface StrikeDatabase {
   giveaways?: Record<string, GiveawayRecord>;
 }
 
-export const DATA_DIR = path.resolve(process.cwd(), 'data');
+export const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(process.cwd(), 'data'));
 export const UPLOADS_DIR = path.resolve(DATA_DIR, 'uploads');
 const DB_PATH = path.resolve(DATA_DIR, 'strike-store.json');
+export const USING_CUSTOM_DATA_DIR = Boolean(process.env.DATA_DIR);
 
 export const OFFICIAL_SERVER_ID = 'd6d49e48-63da-4038-b9b3-085c981b33ce';
 export const OFFICIAL_INVITE_CODE = '62JA5T';

@@ -12,6 +12,8 @@ import {
   LogOut,
   MessageSquare,
   MicOff,
+  Monitor,
+  Phone,
   Plus,
   Rocket,
   Settings,
@@ -21,15 +23,19 @@ import {
   Target,
   UserPlus,
   Users,
+  Video,
   Volume2,
   X,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { isMessageMentioningMe, playPingSound } from '../lib/mentions';
+import { useVoiceRoom } from '../lib/useVoiceRoom';
+import { playCallTone } from '../lib/webrtc';
 import { strikeSocket } from '../lib/ws';
 import {
   AuthUser,
   BootstrapPayload,
+  DmCallInfo,
   DMThread,
   Friendship,
   getNameColorClass,
@@ -48,6 +54,7 @@ import {
   VoiceParticipant,
 } from '../types';
 import { Avatar, FlareBadge, StrikeMark } from './Avatar';
+import { CallOverlay } from './CallOverlay';
 import { ChatView } from './ChatView';
 import { FlareView } from './FlareView';
 import { FriendsView } from './FriendsView';
@@ -60,6 +67,7 @@ import {
 import { ServerSettingsView } from './ServerSettingsView';
 import { SparksHubView, SparksTab } from './SparksHubView';
 import { VoicePanel } from './VoicePanel';
+import { VoiceStageView } from './VoiceStageView';
 
 interface StrikeAppProps {
   initialData: BootstrapPayload;
@@ -124,10 +132,14 @@ export function StrikeApp({
     preview: string;
   } | null>(null);
 
-  // Voice state
+  // Voice & Call state
   const [joinedVoiceChannelId, setJoinedVoiceChannelId] = useState<string | null>(null);
+  const [viewingVoiceStage, setViewingVoiceStage] = useState(false);
   const [muted, setMuted] = useState(false);
   const [deafened, setDeafened] = useState(false);
+  const [activeCall, setActiveCall] = useState<DmCallInfo | null>(null);
+  const [callMinimized, setCallMinimized] = useState(false);
+  const [callNotice, setCallNotice] = useState<string | null>(null);
 
   // Modals
   const [showProfileModal, setShowProfileModal] = useState(!initialData.me.profileCompleted);
@@ -389,11 +401,97 @@ export function StrikeApp({
 
       if (type === 'economy:sparks' && typeof event.sparks === 'number') {
         setMe((cur) => ({ ...cur, sparks: event.sparks as number }));
+        return;
+      }
+
+      // 1-on-1 DM Call signaling events
+      if (type === 'call:incoming' && typeof event.callId === 'string' && typeof event.fromUserId === 'string') {
+        const caller = event.fromUser as PublicUser | undefined;
+        if (caller) {
+          setUsers((prev) => ({ ...prev, [caller.id]: caller }));
+        }
+        setActiveCall({
+          callId: event.callId,
+          peerUserId: event.fromUserId,
+          video: Boolean(event.video),
+          direction: 'incoming',
+          status: 'ringing',
+        });
+        setCallMinimized(false);
+        return;
+      }
+
+      if (type === 'call:ringing' && typeof event.callId === 'string' && typeof event.toUserId === 'string') {
+        const peer = event.peerUser as PublicUser | undefined;
+        if (peer) {
+          setUsers((prev) => ({ ...prev, [peer.id]: peer }));
+        }
+        setActiveCall({
+          callId: event.callId,
+          peerUserId: event.toUserId,
+          video: Boolean(event.video),
+          direction: 'outgoing',
+          status: 'ringing',
+        });
+        setCallMinimized(false);
+        return;
+      }
+
+      if (type === 'call:accepted' && typeof event.callId === 'string') {
+        setActiveCall((cur) =>
+          cur && cur.callId === event.callId
+            ? { ...cur, status: 'active', startedAt: cur.startedAt || Date.now() }
+            : cur,
+        );
+        return;
+      }
+
+      if (type === 'call:ended' && typeof event.callId === 'string') {
+        const reason = String(event.reason || 'ended');
+        setActiveCall((cur) => (cur && cur.callId === event.callId ? null : cur));
+        setCallMinimized(false);
+        playCallTone('end');
+        if (reason === 'declined') setCallNotice('Call declined.');
+        else if (reason === 'missed') setCallNotice('No answer — call timed out.');
+        else if (reason === 'disconnected') setCallNotice('Call ended — peer disconnected.');
+        return;
+      }
+
+      if (type === 'call:unavailable') {
+        setCallNotice('That user is offline right now.');
+        return;
+      }
+
+      if (type === 'call:busy') {
+        setCallNotice('That user is already in another call.');
+        return;
       }
     });
 
     return unsubscribe;
   }, []);
+
+  // Auto-dismiss transient call notices
+  useEffect(() => {
+    if (!callNotice) return;
+    const t = window.setTimeout(() => setCallNotice(null), 4000);
+    return () => window.clearTimeout(t);
+  }, [callNotice]);
+
+  // Persistent multi-peer WebRTC voice/camera/screen-share engine
+  const voiceRoom = useVoiceRoom({
+    channelId: joinedVoiceChannelId,
+    myUserId: me.id,
+    muted,
+    deafened,
+    onSyncServerState: (patch) => {
+      if (!joinedVoiceChannelId) return;
+      strikeSocket.send({
+        type: 'voice:update',
+        ...patch,
+      });
+    },
+  });
 
   // Refresh official server metadata whenever Join modal opens
   useEffect(() => {
@@ -453,18 +551,37 @@ export function StrikeApp({
     setActiveServerId(server.id);
     setActiveDmId(null);
     setServerMenuOpen(false);
+    setViewingVoiceStage(false);
     const firstText = server.channels.find((c) => c.type === 'text');
     setActiveChannelId(firstText?.id || '');
   }
 
   function joinVoiceChannel(channelId: string) {
-    if (joinedVoiceChannelId === channelId) return;
+    if (activeCall) {
+      strikeSocket.send({ type: 'call:end', callId: activeCall.callId });
+      setActiveCall(null);
+    }
+    if (joinedVoiceChannelId === channelId) {
+      setViewingVoiceStage(true);
+      setMobileNavOpen(false);
+      return;
+    }
     setJoinedVoiceChannelId(channelId);
-    strikeSocket.send({ type: 'voice:join', channelId, muted, deafened });
+    setViewingVoiceStage(true);
+    setMobileNavOpen(false);
+    strikeSocket.send({
+      type: 'voice:join',
+      channelId,
+      muted,
+      deafened,
+      screenSharing: false,
+      cameraOn: false,
+    });
   }
 
   function leaveVoiceChannel() {
     setJoinedVoiceChannelId(null);
+    setViewingVoiceStage(false);
     strikeSocket.send({ type: 'voice:leave' });
   }
 
@@ -484,12 +601,49 @@ export function StrikeApp({
     }
   }
 
+  function handleStartCall(target: PublicUser, video: boolean) {
+    if (target.id === me.id) return;
+    if (joinedVoiceChannelId) {
+      leaveVoiceChannel();
+    }
+    setInspectedUser(null);
+    setCallNotice(null);
+    setUsers((prev) => ({ ...prev, [target.id]: target }));
+    strikeSocket.send({
+      type: 'call:start',
+      toUserId: target.id,
+      video,
+    });
+  }
+
+  function handleAcceptCall() {
+    if (!activeCall) return;
+    if (joinedVoiceChannelId) {
+      leaveVoiceChannel();
+    }
+    strikeSocket.send({ type: 'call:accept', callId: activeCall.callId });
+  }
+
+  function handleDeclineCall() {
+    if (!activeCall) return;
+    strikeSocket.send({ type: 'call:decline', callId: activeCall.callId });
+    setActiveCall(null);
+  }
+
+  function handleEndCall() {
+    if (!activeCall) return;
+    strikeSocket.send({ type: 'call:end', callId: activeCall.callId });
+    setActiveCall(null);
+    setCallMinimized(false);
+  }
+
   async function handleOpenDm(userId: string) {
     const res = await api.openDm(userId);
     setUsers((prev) => ({ ...prev, [res.targetUser.id]: res.targetUser }));
     setDmThreads((prev) => (prev.some((t) => t.id === res.thread.id) ? prev : [res.thread, ...prev]));
     setActiveServerId('home');
     setActiveDmId(res.thread.id);
+    setViewingVoiceStage(false);
     setInspectedUser(null);
     setMobileNavOpen(false);
   }
@@ -672,6 +826,7 @@ export function StrikeApp({
               onClick={() => {
                 setActiveServerId('home');
                 setActiveDmId(null);
+                setViewingVoiceStage(false);
               }}
               title="Friends & Direct Messages"
               aria-label="Friends and Direct Messages"
@@ -902,13 +1057,14 @@ export function StrikeApp({
                             onClick={() => {
                               if (isText) {
                                 setActiveChannelId(ch.id);
+                                setViewingVoiceStage(false);
                                 setMobileNavOpen(false);
                               } else {
                                 joinVoiceChannel(ch.id);
                               }
                             }}
                             className={`w-full px-2 py-1.5 rounded-md flex items-center justify-between gap-2 text-sm transition-colors ${
-                              selected || isJoinedHere
+                              (isText && selected && !viewingVoiceStage) || isJoinedHere
                                 ? 'bg-white/[0.09] text-white font-medium'
                                 : chPings > 0
                                   ? 'text-white font-semibold hover:bg-white/[0.05]'
@@ -927,6 +1083,11 @@ export function StrikeApp({
                               )}
                               <span className="truncate">{ch.name}</span>
                             </span>
+                            {!isText && voiceMembers.some((vm) => vm.screenSharing) && (
+                              <span className="px-1.5 py-0.5 rounded bg-[#DC2626] text-[9px] font-bold tracking-wide text-white shrink-0">
+                                LIVE
+                              </span>
+                            )}
                             {chPings > 0 && (
                               <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#DC2626] text-[10px] font-bold text-white flex items-center justify-center tabular-nums shrink-0">
                                 {chPings > 99 ? '99+' : chPings}
@@ -949,6 +1110,13 @@ export function StrikeApp({
                                       <span className="truncate">{u.displayName}</span>
                                     </div>
                                     <div className="flex items-center gap-1 shrink-0 text-[#8B93A7]">
+                                      {vm.screenSharing && (
+                                        <span className="inline-flex items-center gap-0.5 px-1 py-px rounded bg-[#DC2626] text-[8px] font-bold text-white">
+                                          <Monitor className="w-2.5 h-2.5" />
+                                          LIVE
+                                        </span>
+                                      )}
+                                      {vm.cameraOn && <Video className="w-3 h-3 text-[#4ADE80]" />}
                                       {vm.muted && <MicOff className="w-3 h-3" />}
                                       {vm.deafened && <HeadphoneOff className="w-3 h-3" />}
                                     </div>
@@ -1216,13 +1384,21 @@ export function StrikeApp({
             <VoicePanel
               channel={activeVoiceInfo.channel}
               serverName={activeVoiceInfo.server.name}
-              myUserId={me.id}
-              participants={voiceStates[activeVoiceInfo.channel.id] || []}
-              users={users}
               muted={muted}
               deafened={deafened}
+              cameraOn={voiceRoom.cameraOn}
+              screenSharing={voiceRoom.screenSharing}
+              mediaError={voiceRoom.mediaError}
+              viewingStage={viewingVoiceStage}
               onToggleMute={toggleMute}
               onToggleDeafen={toggleDeafen}
+              onToggleCamera={() => void voiceRoom.toggleCamera()}
+              onToggleScreenShare={() => void voiceRoom.toggleScreenShare()}
+              onOpenStage={() => {
+                setActiveServerId(activeVoiceInfo.server.id);
+                setActiveDmId(null);
+                setViewingVoiceStage(true);
+              }}
               onLeave={leaveVoiceChannel}
             />
           )}
@@ -1271,7 +1447,31 @@ export function StrikeApp({
       </div>
 
       {/* Main Content Area */}
-      {activeServerId === 'home' && !activeDmThread ? (
+      {viewingVoiceStage && activeVoiceInfo && activeServerId === activeVoiceInfo.server.id && !activeDmThread ? (
+        <VoiceStageView
+          channel={activeVoiceInfo.channel}
+          serverName={activeVoiceInfo.server.name}
+          myUser={me}
+          participants={voiceStates[activeVoiceInfo.channel.id] || []}
+          users={users}
+          muted={muted}
+          deafened={deafened}
+          cameraOn={voiceRoom.cameraOn}
+          screenSharing={voiceRoom.screenSharing}
+          localCameraStream={voiceRoom.localCameraStream}
+          localScreenStream={voiceRoom.localScreenStream}
+          remoteStreams={voiceRoom.remoteStreams}
+          mediaError={voiceRoom.mediaError}
+          onClearMediaError={voiceRoom.clearMediaError}
+          onToggleMute={toggleMute}
+          onToggleDeafen={toggleDeafen}
+          onToggleCamera={() => void voiceRoom.toggleCamera()}
+          onToggleScreenShare={() => void voiceRoom.toggleScreenShare()}
+          onLeave={leaveVoiceChannel}
+          onBackToChat={() => setViewingVoiceStage(false)}
+          onToggleMobileNav={() => setMobileNavOpen(true)}
+        />
+      ) : activeServerId === 'home' && !activeDmThread ? (
         homeTab === 'flare' ? (
           <FlareView
             me={me}
@@ -1326,6 +1526,7 @@ export function StrikeApp({
             friendships={friendships}
             presence={presence}
             onOpenDm={(uid) => void handleOpenDm(uid)}
+            onCallUser={handleStartCall}
             onFriendshipChanged={(friendship, extraUsers) => {
               if (extraUsers) setUsers((prev) => ({ ...prev, ...extraUsers }));
               setFriendships((prev) => {
@@ -1392,6 +1593,7 @@ export function StrikeApp({
             }));
           }}
           onOpenUserProfile={(u) => setInspectedUser(u)}
+          onStartCall={handleStartCall}
         />
       ) : (
         <div className="flex-1 flex flex-col items-center justify-center bg-[#1C2029] p-6 text-center space-y-3">
@@ -1407,7 +1609,7 @@ export function StrikeApp({
       )}
 
       {/* Right Member Roster */}
-      {activeServer && memberListOpen && (
+      {activeServer && memberListOpen && !(viewingVoiceStage && activeVoiceInfo && activeServerId === activeVoiceInfo.server.id) && (
         <aside className="hidden lg:flex w-[240px] bg-[#161920] border-l border-white/[0.06] flex-col overflow-y-auto strike-scroll px-3 py-4 space-y-5 shrink-0">
           {memberRoster.online.length > 0 && (
             <div className="space-y-1">
@@ -1580,6 +1782,22 @@ export function StrikeApp({
                     <AtSign className="w-3.5 h-3.5" />
                     <span>Ping</span>
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => handleStartCall(inspectedUser, false)}
+                    className="h-9 rounded-lg bg-[#16A34A]/20 hover:bg-[#16A34A]/35 border border-[#16A34A]/40 text-xs font-semibold text-[#4ADE80] flex items-center justify-center gap-1.5"
+                  >
+                    <Phone className="w-3.5 h-3.5" />
+                    <span>Call</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleStartCall(inspectedUser, true)}
+                    className="h-9 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-xs font-semibold text-white flex items-center justify-center gap-1.5"
+                  >
+                    <Video className="w-3.5 h-3.5" />
+                    <span>Video</span>
+                  </button>
                   {!acceptedFriends.some((f) => f.id === inspectedUser.id) && (
                     <button
                       type="button"
@@ -1730,6 +1948,30 @@ export function StrikeApp({
           >
             <X className="w-4 h-4" />
           </button>
+        </div>
+      )}
+      {/* 1-on-1 DM Call & Screen Share Overlay */}
+      {activeCall && users[activeCall.peerUserId] && (
+        <CallOverlay
+          call={activeCall}
+          myUser={me}
+          peerUser={users[activeCall.peerUserId]}
+          minimized={callMinimized}
+          onToggleMinimize={() => setCallMinimized((v) => !v)}
+          onAccept={handleAcceptCall}
+          onDecline={handleDeclineCall}
+          onEnd={handleEndCall}
+        />
+      )}
+
+      {/* Transient Call Notice */}
+      {callNotice && (
+        <div
+          role="status"
+          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-[70] px-4 py-2.5 rounded-xl bg-[#14171E] border border-white/[0.12] text-xs font-medium text-white shadow-2xl flex items-center gap-2.5"
+        >
+          <Phone className="w-3.5 h-3.5 text-[#EF5338]" />
+          <span>{callNotice}</span>
         </div>
       )}
     </div>

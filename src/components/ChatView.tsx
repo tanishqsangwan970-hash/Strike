@@ -6,6 +6,7 @@ import {
   Hash,
   Image as ImageIcon,
   Menu,
+  Phone,
   Pin,
   Reply,
   Search,
@@ -13,6 +14,7 @@ import {
   Smile,
   Trash2,
   Users,
+  Video,
   X,
 } from 'lucide-react';
 import { api, fileToDataUrl } from '../lib/api';
@@ -60,6 +62,7 @@ interface ChatViewProps {
   onMessageUpdated: (msg: Message) => void;
   onMessageDeleted: (messageId: string) => void;
   onOpenUserProfile: (user: PublicUser) => void;
+  onStartCall?: (user: PublicUser, video: boolean) => void;
 }
 
 function formatTime(iso: string): string {
@@ -100,6 +103,7 @@ export function ChatView({
   onMessageUpdated,
   onMessageDeleted,
   onOpenUserProfile,
+  onStartCall,
 }: ChatViewProps) {
   const [draft, setDraft] = useState('');
   const [replyTo, setReplyTo] = useState<Message | null>(null);
@@ -399,6 +403,29 @@ export function ChatView({
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
+          {scopeType === 'dm' && dmPeer && onStartCall && (
+            <>
+              <button
+                type="button"
+                onClick={() => onStartCall(dmPeer, false)}
+                title={`Start voice call with ${dmPeer.displayName}`}
+                aria-label={`Start voice call with ${dmPeer.displayName}`}
+                className="w-8 h-8 rounded-md flex items-center justify-center text-[#8B93A7] hover:text-white hover:bg-white/[0.08] transition-colors"
+              >
+                <Phone className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onStartCall(dmPeer, true)}
+                title={`Start video call / screen share with ${dmPeer.displayName}`}
+                aria-label={`Start video call with ${dmPeer.displayName}`}
+                className="w-8 h-8 rounded-md flex items-center justify-center text-[#8B93A7] hover:text-white hover:bg-white/[0.08] transition-colors"
+              >
+                <Video className="w-4 h-4" />
+              </button>
+              <div className="h-4 w-px bg-white/[0.1] mx-0.5" />
+            </>
+          )}
           <button
             type="button"
             onClick={() => setShowPinned((v) => !v)}

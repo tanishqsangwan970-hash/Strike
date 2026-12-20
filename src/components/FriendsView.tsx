@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, MessageSquare, Search, UserMinus, UserPlus, Users, X } from 'lucide-react';
+import { Check, MessageSquare, Phone, Search, UserMinus, UserPlus, Users, X } from 'lucide-react';
 import { api } from '../lib/api';
 import { Friendship, PresenceStatus, PublicUser, STATUS_LABELS } from '../types';
 import { Avatar } from './Avatar';
@@ -10,6 +10,7 @@ interface FriendsViewProps {
   friendships: Friendship[];
   presence: Record<string, PresenceStatus>;
   onOpenDm: (userId: string) => void;
+  onCallUser?: (user: PublicUser, video: boolean) => void;
   onFriendshipChanged: (friendship: Friendship, extraUsers?: Record<string, PublicUser>) => void;
   onFriendshipRemoved: (friendshipId: string) => void;
 }
@@ -20,6 +21,7 @@ export function FriendsView({
   friendships,
   presence,
   onOpenDm,
+  onCallUser,
   onFriendshipChanged,
   onFriendshipRemoved,
 }: FriendsViewProps) {
@@ -342,6 +344,17 @@ export function FriendsView({
                       </button>
 
                       <div className="flex items-center gap-2 shrink-0">
+                        {onCallUser && (
+                          <button
+                            type="button"
+                            onClick={() => onCallUser(user, false)}
+                            title={`Call ${user.displayName}`}
+                            aria-label={`Call ${user.displayName}`}
+                            className="w-9 h-9 rounded-full bg-[#111318] hover:bg-[#16A34A]/25 text-[#CBD2DF] hover:text-[#4ADE80] flex items-center justify-center transition-colors"
+                          >
+                            <Phone className="w-4 h-4" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => onOpenDm(user.id)}

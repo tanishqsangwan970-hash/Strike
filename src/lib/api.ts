@@ -20,11 +20,45 @@ import {
   UserStatus,
 } from '../types';
 
-// Keep Bearer session token strictly in memory (never localStorage/sessionStorage)
-let sessionToken: string | null = null;
+const SESSION_STORAGE_KEY = 'strike_session_token';
+
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
+
+function readStoredToken(): string | null {
+  try {
+    const val = window.localStorage.getItem(SESSION_STORAGE_KEY);
+    return val && val.length >= 20 ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredToken(token: string | null): void {
+  try {
+    if (token) {
+      window.localStorage.setItem(SESSION_STORAGE_KEY, token);
+    } else {
+      window.localStorage.removeItem(SESSION_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors (e.g. private browsing)
+  }
+}
+
+let sessionToken: string | null = typeof window !== 'undefined' ? readStoredToken() : null;
 
 export function setAuthToken(token: string | null): void {
   sessionToken = token;
+  if (typeof window !== 'undefined') {
+    writeStoredToken(token);
+  }
 }
 
 export function getAuthToken(): string | null {
@@ -42,7 +76,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const res = await fetch(path, { ...options, credentials: 'same-origin', headers });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || `Request failed (${res.status})`);
+    throw new ApiError(data.error || `Request failed (${res.status})`, res.status);
   }
   return data as T;
 }
@@ -53,8 +87,6 @@ export const api = {
       ok: boolean;
       email: string;
       expiresInSec: number;
-      deliveryMode: 'smtp' | 'preview';
-      previewCode?: string;
     }>('/api/auth/request-otp', {
       method: 'POST',
       body: JSON.stringify({ email }),

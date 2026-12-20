@@ -169,6 +169,17 @@ export interface VoiceParticipant {
   userId: string;
   muted: boolean;
   deafened: boolean;
+  screenSharing?: boolean;
+  cameraOn?: boolean;
+}
+
+export interface DmCallInfo {
+  callId: string;
+  peerUserId: string;
+  video: boolean;
+  direction: 'outgoing' | 'incoming';
+  status: 'ringing' | 'active';
+  startedAt?: number;
 }
 
 export interface OfficialServerSummary {

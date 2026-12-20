@@ -21,8 +21,6 @@ export function AuthView({ onAuthenticated, inviteHint, onOpenPolicy }: AuthView
   const [step, setStep] = useState<'email' | 'otp'>('email');
   const [email, setEmail] = useState('');
   const [digits, setDigits] = useState<string[]>(['', '', '', '', '', '']);
-  const [previewCode, setPreviewCode] = useState<string | null>(null);
-  const [deliveryMode, setDeliveryMode] = useState<'smtp' | 'preview'>('preview');
   const [cooldown, setCooldown] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -65,8 +63,6 @@ export function AuthView({ onAuthenticated, inviteHint, onOpenPolicy }: AuthView
     try {
       const res = await api.requestOtp(trimmed);
       setEmail(res.email);
-      setDeliveryMode(res.deliveryMode);
-      setPreviewCode(res.previewCode || null);
       setCooldown(25);
       setDigits(['', '', '', '', '', '']);
       setStep('otp');
@@ -139,12 +135,6 @@ export function AuthView({ onAuthenticated, inviteHint, onOpenPolicy }: AuthView
     if (e.key === 'ArrowRight' && index < 5) {
       inputRefs.current[index + 1]?.focus();
     }
-  }
-
-  function fillPreviewCode() {
-    if (!previewCode) return;
-    setDigits(previewCode.split(''));
-    void submitCode(previewCode);
   }
 
   return (
@@ -323,30 +313,11 @@ export function AuthView({ onAuthenticated, inviteHint, onOpenPolicy }: AuthView
                     Check your code
                   </h2>
                   <p className="text-sm text-[#8B93A7]">
-                    {deliveryMode === 'smtp'
-                      ? 'Enter the 6-digit verification code sent to '
-                      : 'Enter the 6-digit verification code generated for '}
-                    <span className="text-[#E8ECF2] font-medium">{email}</span>.
+                    Enter the 6-digit verification code sent to{' '}
+                    <span className="text-[#E8ECF2] font-medium">{email}</span>. Check your inbox
+                    or spam folder.
                   </p>
                 </div>
-
-                {previewCode && (
-                  <div className="rounded-lg border border-white/[0.1] bg-[#181B23] p-4 flex items-center justify-between gap-4">
-                    <div className="space-y-0.5">
-                      <div className="text-xs text-[#8B93A7]">Preview verification code</div>
-                      <div className="font-mono text-xl font-semibold tracking-[0.22em] text-white tabular-nums">
-                        {previewCode}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={fillPreviewCode}
-                      className="px-3 py-2 rounded-md bg-white/[0.08] hover:bg-white/[0.14] text-xs font-medium text-white whitespace-nowrap shrink-0 transition-colors"
-                    >
-                      Use code
-                    </button>
-                  </div>
-                )}
 
                 <div
                   className="grid grid-cols-6 gap-2.5"

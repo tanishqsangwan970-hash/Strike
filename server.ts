@@ -14,6 +14,7 @@ import {
   BANNER_COLORS,
   buildOfficialServerSummary,
   ChannelRecord,
+  DATA_DIR,
   findOfficialServer,
   FriendshipRecord,
   GiveawayRecord,
@@ -32,6 +33,7 @@ import {
   UPLOADS_DIR,
   UserRecord,
   UserStatus,
+  USING_CUSTOM_DATA_DIR,
   generateInviteCode,
   generateTag,
   getDmThreadId,
@@ -45,7 +47,7 @@ const OTP_COOLDOWN_MS = 25 * 1000; // 25 seconds
 const MAX_OTP_ATTEMPTS = 5;
 const MAX_UPLOAD_BYTES = 3 * 1024 * 1024; // 3 MB
 const SESSION_COOKIE_NAME = 'strike_session';
-const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+const SESSION_TTL_MS = 365 * 24 * 60 * 60 * 1000; // 1 year (sliding renewal keeps active accounts signed in)
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const USERNAME_RE = /^[a-z0-9_.]{2,24}$/;
@@ -72,13 +74,54 @@ interface WsClient {
   voiceChannelId?: string;
   muted: boolean;
   deafened: boolean;
+  screenSharing: boolean;
+  cameraOn: boolean;
+}
+
+interface ActiveDmCall {
+  callId: string;
+  callerId: string;
+  calleeId: string;
+  video: boolean;
+  status: 'ringing' | 'active';
+  createdAt: number;
+  ringTimer?: NodeJS.Timeout;
 }
 
 const db = loadDatabase();
 if (!db.sessions) db.sessions = {};
-const SESSION_SECRET = process.env.SESSION_SECRET || db.sessionSecret || crypto.randomBytes(32).toString('hex');
+if (!db.sessionSecret || typeof db.sessionSecret !== 'string') {
+  db.sessionSecret = crypto.randomBytes(32).toString('hex');
+  saveDatabase(db);
+}
+const SESSION_SECRET = process.env.SESSION_SECRET || db.sessionSecret;
 const otpChallenges = new Map<string, OtpChallenge>();
 const wsClients = new Set<WsClient>();
+const activeCalls = new Map<string, ActiveDmCall>();
+
+function findActiveCallForUser(userId: string): ActiveDmCall | undefined {
+  for (const call of activeCalls.values()) {
+    if (call.callerId === userId || call.calleeId === userId) return call;
+  }
+  return undefined;
+}
+
+function endActiveCall(
+  callId: string,
+  reason: 'ended' | 'declined' | 'missed' | 'disconnected',
+  byUserId?: string,
+): void {
+  const call = activeCalls.get(callId);
+  if (!call) return;
+  if (call.ringTimer) clearTimeout(call.ringTimer);
+  activeCalls.delete(callId);
+  broadcastToUsers([call.callerId, call.calleeId], {
+    type: 'call:ended',
+    callId: call.callId,
+    reason,
+    byUserId,
+  });
+}
 
 // Clean up expired OTP challenges periodically
 setInterval(() => {
@@ -154,9 +197,9 @@ function isSmtpConfigured(): boolean {
   return Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
 }
 
-async function sendOtpEmail(email: string, code: string): Promise<{ sent: boolean; mode: 'smtp' | 'preview' }> {
+async function sendOtpEmail(email: string, code: string): Promise<void> {
   if (!isSmtpConfigured()) {
-    return { sent: false, mode: 'preview' };
+    throw new Error('SMTP_NOT_CONFIGURED');
   }
   const transporter = nodemailer.createTransport({
     host: process.env.SMTP_HOST,
@@ -178,7 +221,6 @@ async function sendOtpEmail(email: string, code: string): Promise<{ sent: boolea
       <div style="font-size:32px;font-weight:700;letter-spacing:8px;padding:16px 24px;background:#1c2029;border-radius:8px;display:inline-block;color:#ffffff;">${code}</div>
     </div>`,
   });
-  return { sent: true, mode: 'smtp' };
 }
 
 function detectImageExtension(buffer: Buffer): { ext: string; mime: string } | null {
@@ -226,7 +268,16 @@ function getUserPresenceMap() {
 }
 
 function getVoiceStateSnapshot() {
-  const byChannel: Record<string, Array<{ userId: string; muted: boolean; deafened: boolean }>> = {};
+  const byChannel: Record<
+    string,
+    Array<{
+      userId: string;
+      muted: boolean;
+      deafened: boolean;
+      screenSharing: boolean;
+      cameraOn: boolean;
+    }>
+  > = {};
   for (const client of wsClients) {
     if (!client.voiceChannelId) continue;
     if (!byChannel[client.voiceChannelId]) {
@@ -238,7 +289,14 @@ function getVoiceStateSnapshot() {
         userId: client.userId,
         muted: client.muted,
         deafened: client.deafened,
+        screenSharing: client.screenSharing,
+        cameraOn: client.cameraOn,
       });
+    } else {
+      existing.muted = existing.muted || client.muted;
+      existing.deafened = existing.deafened || client.deafened;
+      existing.screenSharing = existing.screenSharing || client.screenSharing;
+      existing.cameraOn = existing.cameraOn || client.cameraOn;
     }
   }
   return byChannel;
@@ -505,30 +563,51 @@ function isHttpsRequest(req: Request): boolean {
   return req.secure || forwarded === 'https';
 }
 
+function isCrossSiteRequest(req: Request): boolean {
+  const fetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+  if (fetchSite === 'cross-site') return true;
+  if (fetchSite === 'same-origin' || fetchSite === 'same-site' || fetchSite === 'none') return false;
+  // Fallback: check origin vs host
+  const origin = String(req.headers.origin || '');
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '');
+  if (origin && host) {
+    try {
+      return new URL(origin).host !== host;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 function setSessionCookie(req: Request, res: Response, token: string): void {
   const maxAgeSec = Math.floor(SESSION_TTL_MS / 1000);
   const https = isHttpsRequest(req);
+  const crossSite = isCrossSiteRequest(req);
   const attrs = [
     `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
     'HttpOnly',
     'Path=/',
     `Max-Age=${maxAgeSec}`,
-    https ? 'SameSite=None' : 'SameSite=Lax',
+    https && crossSite ? 'SameSite=None' : 'SameSite=Lax',
   ];
   if (https) attrs.push('Secure');
+  if (https && crossSite) attrs.push('Partitioned');
   res.setHeader('Set-Cookie', attrs.join('; '));
 }
 
 function clearSessionCookie(req: Request, res: Response): void {
   const https = isHttpsRequest(req);
+  const crossSite = isCrossSiteRequest(req);
   const attrs = [
     `${SESSION_COOKIE_NAME}=`,
     'HttpOnly',
     'Path=/',
     'Max-Age=0',
-    https ? 'SameSite=None' : 'SameSite=Lax',
+    https && crossSite ? 'SameSite=None' : 'SameSite=Lax',
   ];
   if (https) attrs.push('Secure');
+  if (https && crossSite) attrs.push('Partitioned');
   res.setHeader('Set-Cookie', attrs.join('; '));
 }
 
@@ -557,18 +636,25 @@ function deletePersistentSession(token: string | undefined): void {
   }
 }
 
-function getSessionFromToken(token: string | undefined): UserRecord | null {
+function getSessionFromToken(token: string | undefined, renew = false): UserRecord | null {
   if (!token || token.length < 20 || !db.sessions) return null;
   const tokenHash = hashToken(token);
   const session = db.sessions[tokenHash];
   if (!session) return null;
-  if (session.expiresAt < Date.now()) {
+  const now = Date.now();
+  if (session.expiresAt < now) {
     delete db.sessions[tokenHash];
     saveDatabase(db);
     return null;
   }
   const user = db.users[session.userId];
-  return user || null;
+  if (!user) return null;
+  // Sliding renewal: extend session expiration if more than 12 hours have elapsed since last renewal
+  if (renew && session.expiresAt - now < SESSION_TTL_MS - 12 * 60 * 60 * 1000) {
+    session.expiresAt = now + SESSION_TTL_MS;
+    saveDatabase(db);
+  }
+  return user;
 }
 
 function extractTokenFromRequest(req: Request): string {
@@ -753,6 +839,14 @@ app.post('/api/auth/request-otp', async (req, res) => {
     return;
   }
 
+  if (!isSmtpConfigured()) {
+    res.status(503).json({
+      error:
+        'Email verification service is not configured on the server yet. Please set SMTP_HOST, SMTP_USER, and SMTP_PASS to send OTP emails.',
+    });
+    return;
+  }
+
   const code = String(crypto.randomInt(100000, 1000000));
   const salt = crypto.randomBytes(16).toString('hex');
   const codeHash = hashWithSalt(code, salt);
@@ -767,14 +861,11 @@ app.post('/api/auth/request-otp', async (req, res) => {
   });
 
   try {
-    const delivery = await sendOtpEmail(email, code);
+    await sendOtpEmail(email, code);
     res.json({
       ok: true,
       email,
       expiresInSec: Math.floor(OTP_TTL_MS / 1000),
-      deliveryMode: delivery.mode,
-      // Only include previewCode when SMTP is not configured so the user can test in preview
-      previewCode: delivery.mode === 'preview' ? code : undefined,
     });
   } catch (err) {
     console.error('OTP email send failed:', err);
@@ -828,13 +919,26 @@ app.post('/api/auth/verify-otp', (req, res) => {
   });
 });
 
-app.post('/api/auth/logout', requireAuth, (req: AuthedRequest, res) => {
-  deletePersistentSession(req.sessionToken);
+app.post('/api/auth/logout', (req: AuthedRequest, res) => {
+  const token = extractTokenFromRequest(req);
+  if (token) deletePersistentSession(token);
   clearSessionCookie(req, res);
   res.json({ ok: true });
 });
 
+app.get('/api/health', (_req, res) => {
+  res.json({
+    ok: true,
+    persistence: USING_CUSTOM_DATA_DIR ? 'custom_disk' : 'local_disk',
+  });
+});
+
 app.get('/api/bootstrap', requireAuth, (req: AuthedRequest, res) => {
+  if (req.sessionToken) {
+    // Renew sliding session expiry & cookie so active users stay signed in permanently
+    getSessionFromToken(req.sessionToken, true);
+    setSessionCookie(req, res, req.sessionToken);
+  }
   res.json(buildUserBootstrap(req.authUser!));
 });
 
@@ -2577,9 +2681,15 @@ app.patch('/api/friends/:friendshipId', requireAuth, (req: AuthedRequest, res) =
     friendship.status = 'accepted';
     friendship.updatedAt = new Date().toISOString();
     saveDatabase(db);
+    const requester = db.users[friendship.requesterId];
+    const recipient = db.users[friendship.recipientId];
+    const extraUsers: Record<string, ReturnType<typeof sanitizePublicUser>> = {};
+    if (requester) extraUsers[requester.id] = sanitizePublicUser(requester);
+    if (recipient) extraUsers[recipient.id] = sanitizePublicUser(recipient);
     broadcastToUsers([friendship.requesterId, friendship.recipientId], {
       type: 'friend:updated',
       friendship,
+      users: extraUsers,
     });
     res.json({ friendship });
     return;
@@ -2663,7 +2773,14 @@ wss.on('connection', (socket, req) => {
       });
       return;
     }
-    clientRef = { socket, userId: user.id, muted: false, deafened: false };
+    clientRef = {
+      socket,
+      userId: user.id,
+      muted: false,
+      deafened: false,
+      screenSharing: false,
+      cameraOn: false,
+    };
     wsClients.add(clientRef);
     sendJson(socket, {
       type: 'auth:ok',
@@ -2750,7 +2867,20 @@ wss.on('connection', (socket, req) => {
       clientRef.voiceChannelId = channelId;
       clientRef.muted = Boolean(data.muted);
       clientRef.deafened = Boolean(data.deafened);
+      clientRef.screenSharing = Boolean(data.screenSharing);
+      clientRef.cameraOn = Boolean(data.cameraOn);
       broadcastToAll({ type: 'voice:state', voiceStates: getVoiceStateSnapshot() });
+      if (previous && previous !== channelId) {
+        for (const peer of wsClients) {
+          if (peer.voiceChannelId === previous) {
+            sendJson(peer.socket, {
+              type: 'voice:peer-left',
+              channelId: previous,
+              userId: clientRef.userId,
+            });
+          }
+        }
+      }
       if (previous !== channelId) {
         for (const peer of wsClients) {
           if (peer !== clientRef && peer.voiceChannelId === channelId) {
@@ -2767,8 +2897,10 @@ wss.on('connection', (socket, req) => {
 
     if (data.type === 'voice:update') {
       if (!clientRef.voiceChannelId) return;
-      clientRef.muted = Boolean(data.muted);
-      clientRef.deafened = Boolean(data.deafened);
+      if (typeof data.muted === 'boolean') clientRef.muted = data.muted;
+      if (typeof data.deafened === 'boolean') clientRef.deafened = data.deafened;
+      if (typeof data.screenSharing === 'boolean') clientRef.screenSharing = data.screenSharing;
+      if (typeof data.cameraOn === 'boolean') clientRef.cameraOn = data.cameraOn;
       broadcastToAll({ type: 'voice:state', voiceStates: getVoiceStateSnapshot() });
       return;
     }
@@ -2776,6 +2908,8 @@ wss.on('connection', (socket, req) => {
     if (data.type === 'voice:leave') {
       const channelId = clientRef.voiceChannelId;
       clientRef.voiceChannelId = undefined;
+      clientRef.screenSharing = false;
+      clientRef.cameraOn = false;
       if (channelId) {
         broadcastToAll({ type: 'voice:state', voiceStates: getVoiceStateSnapshot() });
         for (const peer of wsClients) {
@@ -2801,6 +2935,155 @@ wss.on('connection', (socket, req) => {
           });
         }
       }
+      return;
+    }
+
+    // 1-on-1 DM Call signaling (voice, video, and screen sharing)
+    if (data.type === 'call:start') {
+      const toUserId = typeof data.toUserId === 'string' ? data.toUserId : '';
+      const video = Boolean(data.video);
+      if (!toUserId || toUserId === clientRef.userId) return;
+      const callee = db.users[toUserId];
+      const caller = db.users[clientRef.userId];
+      if (!callee || !caller) return;
+
+      const callId = getDmThreadId(clientRef.userId, toUserId);
+      const calleeOnline = Array.from(wsClients).some((c) => c.userId === toUserId);
+      if (!calleeOnline) {
+        sendJson(clientRef.socket, {
+          type: 'call:unavailable',
+          callId,
+          toUserId,
+          reason: 'offline',
+        });
+        return;
+      }
+
+      const existingCallerCall = findActiveCallForUser(clientRef.userId);
+      if (existingCallerCall && existingCallerCall.callId !== callId) {
+        endActiveCall(existingCallerCall.callId, 'ended', clientRef.userId);
+      }
+
+      const existingCalleeCall = findActiveCallForUser(toUserId);
+      if (existingCalleeCall && existingCalleeCall.callId !== callId) {
+        sendJson(clientRef.socket, {
+          type: 'call:busy',
+          callId,
+          toUserId,
+        });
+        return;
+      }
+
+      const sameCall = activeCalls.get(callId);
+      if (sameCall) {
+        // Already ringing/active between the same two users; re-notify
+        if (sameCall.status === 'active') {
+          sendJson(clientRef.socket, {
+            type: 'call:accepted',
+            callId,
+            callerId: sameCall.callerId,
+            calleeId: sameCall.calleeId,
+            video: sameCall.video,
+          });
+        }
+        return;
+      }
+
+      const call: ActiveDmCall = {
+        callId,
+        callerId: clientRef.userId,
+        calleeId: toUserId,
+        video,
+        status: 'ringing',
+        createdAt: Date.now(),
+      };
+      call.ringTimer = setTimeout(() => {
+        const cur = activeCalls.get(callId);
+        if (cur && cur.status === 'ringing') {
+          endActiveCall(callId, 'missed');
+        }
+      }, 45 * 1000);
+      call.ringTimer.unref();
+      activeCalls.set(callId, call);
+
+      broadcastToUsers([clientRef.userId], {
+        type: 'call:ringing',
+        callId,
+        toUserId,
+        peerUser: sanitizePublicUser(callee),
+        video,
+      });
+      broadcastToUsers([toUserId], {
+        type: 'call:incoming',
+        callId,
+        fromUserId: clientRef.userId,
+        fromUser: sanitizePublicUser(caller),
+        video,
+      });
+      return;
+    }
+
+    if (data.type === 'call:accept') {
+      const callId = typeof data.callId === 'string' ? data.callId : '';
+      const call = activeCalls.get(callId);
+      if (!call || call.calleeId !== clientRef.userId || call.status !== 'ringing') return;
+      if (call.ringTimer) clearTimeout(call.ringTimer);
+      call.status = 'active';
+      broadcastToUsers([call.callerId, call.calleeId], {
+        type: 'call:accepted',
+        callId: call.callId,
+        callerId: call.callerId,
+        calleeId: call.calleeId,
+        video: call.video,
+      });
+      return;
+    }
+
+    if (data.type === 'call:decline') {
+      const callId = typeof data.callId === 'string' ? data.callId : '';
+      const call = activeCalls.get(callId);
+      if (!call || (call.calleeId !== clientRef.userId && call.callerId !== clientRef.userId)) return;
+      endActiveCall(callId, call.calleeId === clientRef.userId ? 'declined' : 'ended', clientRef.userId);
+      return;
+    }
+
+    if (data.type === 'call:end') {
+      const callId = typeof data.callId === 'string' ? data.callId : '';
+      const call = activeCalls.get(callId);
+      if (!call || (call.callerId !== clientRef.userId && call.calleeId !== clientRef.userId)) return;
+      endActiveCall(callId, 'ended', clientRef.userId);
+      return;
+    }
+
+    if (data.type === 'call:media-state') {
+      const callId = typeof data.callId === 'string' ? data.callId : '';
+      const call = activeCalls.get(callId);
+      if (!call || (call.callerId !== clientRef.userId && call.calleeId !== clientRef.userId)) return;
+      const otherId = call.callerId === clientRef.userId ? call.calleeId : call.callerId;
+      broadcastToUsers([otherId], {
+        type: 'call:peer-media',
+        callId,
+        userId: clientRef.userId,
+        muted: Boolean(data.muted),
+        deafened: Boolean(data.deafened),
+        cameraOn: Boolean(data.cameraOn),
+        screenSharing: Boolean(data.screenSharing),
+      });
+      return;
+    }
+
+    if (data.type === 'call:signal') {
+      const callId = typeof data.callId === 'string' ? data.callId : '';
+      const call = activeCalls.get(callId);
+      if (!call || (call.callerId !== clientRef.userId && call.calleeId !== clientRef.userId)) return;
+      const otherId = call.callerId === clientRef.userId ? call.calleeId : call.callerId;
+      broadcastToUsers([otherId], {
+        type: 'call:signal',
+        callId,
+        fromUserId: clientRef.userId,
+        signal: data.signal,
+      });
+      return;
     }
   });
 
@@ -2813,6 +3096,10 @@ wss.on('connection', (socket, req) => {
     const stillConnected = Array.from(wsClients).some((c) => c.userId === userId);
     if (!stillConnected) {
       broadcastToAll({ type: 'presence:update', userId, status: 'offline' });
+      const activeCall = findActiveCallForUser(userId);
+      if (activeCall) {
+        endActiveCall(activeCall.callId, 'disconnected', userId);
+      }
     }
     if (voiceChannelId) {
       broadcastToAll({ type: 'voice:state', voiceStates: getVoiceStateSnapshot() });
@@ -2842,7 +3129,14 @@ async function startServer() {
   }
 
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`Strike server listening on http://0.0.0.0:${PORT}`);
+    console.log(
+      `Strike server listening on http://0.0.0.0:${PORT} (data: ${DATA_DIR}, persistent_env=${USING_CUSTOM_DATA_DIR})`,
+    );
+    if (!USING_CUSTOM_DATA_DIR) {
+      console.warn(
+        '[Strike persistence warning] Using local ./data folder. On ephemeral hosts like Render, mount a Persistent Disk and set DATA_DIR=/var/data so users, friends, messages, and sessions survive restarts.',
+      );
+    }
   });
 }
 

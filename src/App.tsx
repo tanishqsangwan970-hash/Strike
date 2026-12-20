@@ -3,7 +3,7 @@ import { AuthView } from './components/AuthView';
 import { StrikeMark } from './components/Avatar';
 import { PolicyPages } from './components/PolicyPages';
 import { StrikeApp } from './components/StrikeApp';
-import { api, setAuthToken } from './lib/api';
+import { api, ApiError, getAuthToken, setAuthToken } from './lib/api';
 import { strikeSocket } from './lib/ws';
 import { BootstrapPayload, PolicyPageId } from './types';
 
@@ -34,27 +34,49 @@ export default function App() {
     return code ? code.trim().toUpperCase() : undefined;
   });
 
-  // Automatically restore signed-in session from HttpOnly cookie on app open
+  const [connectionError, setConnectionError] = useState(false);
+
+  // Automatically restore signed-in session from HttpOnly cookie or saved Bearer token
+  const restoreSession = useCallback(async (isCancelled?: () => boolean) => {
+    setCheckingSession(true);
+    setConnectionError(false);
+    const maxAttempts = 3;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        const payload = await api.bootstrap();
+        if (isCancelled?.()) return;
+        strikeSocket.connect(getAuthToken());
+        setSessionData(payload);
+        setCheckingSession(false);
+        return;
+      } catch (err) {
+        if (isCancelled?.()) return;
+        if (err instanceof ApiError && err.status === 401) {
+          // Server explicitly confirmed the session is missing/expired/signed out
+          setAuthToken(null);
+          setSessionData(null);
+          setCheckingSession(false);
+          return;
+        }
+        // Temporary network/5xx (e.g. Render waking up from sleep) — retry gently
+        if (attempt < maxAttempts - 1) {
+          await new Promise((resolve) => window.setTimeout(resolve, 1200 * (attempt + 1)));
+        }
+      }
+    }
+    if (!isCancelled?.()) {
+      setConnectionError(true);
+      setCheckingSession(false);
+    }
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
-    api
-      .bootstrap()
-      .then((payload) => {
-        if (cancelled) return;
-        strikeSocket.connect();
-        setSessionData(payload);
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setSessionData(null);
-      })
-      .finally(() => {
-        if (!cancelled) setCheckingSession(false);
-      });
+    void restoreSession(() => cancelled);
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [restoreSession]);
 
   useEffect(() => {
     const handlePop = () => setActivePolicy(readPolicyPageFromLocation());
@@ -114,6 +136,29 @@ export default function App() {
       <div className="h-screen w-screen bg-[#111318] flex flex-col items-center justify-center gap-3 text-[#8B93A7]">
         <StrikeMark className="w-10 h-10" />
         <span className="text-xs font-medium tracking-wide">Opening Strike…</span>
+      </div>
+    );
+  }
+
+  if (connectionError && !sessionData) {
+    return (
+      <div className="h-screen w-screen bg-[#111318] flex flex-col items-center justify-center gap-4 px-6 text-center">
+        <StrikeMark className="w-10 h-10" />
+        <div className="space-y-1 max-w-sm">
+          <h1 className="font-[var(--font-display)] text-lg font-bold text-white">
+            Still connecting to Strike
+          </h1>
+          <p className="text-xs text-[#8B93A7]">
+            The server is taking a moment to wake up. Your saved account was not signed out.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => void restoreSession()}
+          className="px-4 py-2 rounded-lg bg-[#EF5338] hover:bg-[#DC482E] text-sm font-semibold text-white transition-colors"
+        >
+          Retry connection
+        </button>
       </div>
     );
   }
