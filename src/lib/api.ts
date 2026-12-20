@@ -1,0 +1,354 @@
+import {
+  AuthUser,
+  BootstrapPayload,
+  Channel,
+  DMThread,
+  Friendship,
+  Message,
+  MessageAttachment,
+  OfficialServerSummary,
+  PublicUser,
+  Server,
+  ServerInvite,
+  ServerRole,
+  ServerRolePermissions,
+  UserStatus,
+} from '../types';
+
+// Keep Bearer session token strictly in memory (never localStorage/sessionStorage)
+let sessionToken: string | null = null;
+
+export function setAuthToken(token: string | null): void {
+  sessionToken = token;
+}
+
+export function getAuthToken(): string | null {
+  return sessionToken;
+}
+
+async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...((options.headers as Record<string, string>) || {}),
+  };
+  if (sessionToken) {
+    headers.Authorization = `Bearer ${sessionToken}`;
+  }
+  const res = await fetch(path, { ...options, headers });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `Request failed (${res.status})`);
+  }
+  return data as T;
+}
+
+export const api = {
+  requestOtp(email: string) {
+    return request<{
+      ok: boolean;
+      email: string;
+      expiresInSec: number;
+      deliveryMode: 'smtp' | 'preview';
+      previewCode?: string;
+    }>('/api/auth/request-otp', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    });
+  },
+
+  verifyOtp(email: string, code: string) {
+    return request<BootstrapPayload & { token: string }>('/api/auth/verify-otp', {
+      method: 'POST',
+      body: JSON.stringify({ email, code }),
+    });
+  },
+
+  logout() {
+    return request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' });
+  },
+
+  bootstrap() {
+    return request<BootstrapPayload>('/api/bootstrap');
+  },
+
+  getOfficialServer() {
+    return request<{ officialServer: OfficialServerSummary | null }>('/api/servers/official');
+  },
+
+  uploadImage(dataUrl: string, filename: string) {
+    return request<MessageAttachment>('/api/uploads', {
+      method: 'POST',
+      body: JSON.stringify({ dataUrl, filename }),
+    });
+  },
+
+  updateProfile(patch: {
+    displayName?: string;
+    username?: string;
+    avatarUrl?: string;
+    avatarFrame?: string;
+    nameColor?: string;
+    bannerColor?: string;
+    bannerGradient?: string;
+    bio?: string;
+    pronouns?: string;
+    customStatus?: string;
+    status?: UserStatus;
+    completeProfile?: boolean;
+  }) {
+    return request<{ me: AuthUser; user: PublicUser }>('/api/profile', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  setFlarePlan(plan: 'free' | 'flare_basic' | 'flare') {
+    return request<{ me: AuthUser; user: PublicUser }>('/api/flare/plan', {
+      method: 'POST',
+      body: JSON.stringify({ plan }),
+    });
+  },
+
+  toggleServerBoost(serverId: string) {
+    return request<{ server: Server; me: AuthUser; user: PublicUser }>(`/api/servers/${serverId}/boost`, {
+      method: 'POST',
+    });
+  },
+
+  createServer(payload: { name: string; description?: string; iconUrl?: string; accentColor?: string }) {
+    return request<{ server: Server }>('/api/servers', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateServer(
+    serverId: string,
+    patch: {
+      name?: string;
+      description?: string;
+      iconUrl?: string;
+      accentColor?: string;
+      bannerColor?: string;
+      verificationLevel?: 'none' | 'low' | 'medium' | 'high';
+      explicitFilter?: 'disabled' | 'members_without_roles' | 'all_members';
+      defaultNotifications?: 'all' | 'mentions';
+      systemChannelId?: string;
+      defaultSlowmodeSec?: number;
+    },
+  ) {
+    return request<{ server: Server }>(`/api/servers/${serverId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  deleteServer(serverId: string) {
+    return request<{ ok: boolean }>(`/api/servers/${serverId}`, { method: 'DELETE' });
+  },
+
+  leaveServer(serverId: string) {
+    return request<{ ok: boolean }>(`/api/servers/${serverId}/leave`, { method: 'POST' });
+  },
+
+  listServerInvites(serverId: string) {
+    return request<{ invites: ServerInvite[] }>(`/api/servers/${serverId}/invites`);
+  },
+
+  revokeServerInvite(serverId: string, code: string) {
+    return request<{ invites: ServerInvite[]; server: Server }>(`/api/servers/${serverId}/invites/${code}`, {
+      method: 'DELETE',
+    });
+  },
+
+  rotateInvite(serverId: string) {
+    return request<{ invite: ServerInvite; server: Server }>(`/api/servers/${serverId}/invites`, {
+      method: 'POST',
+    });
+  },
+
+  createRole(
+    serverId: string,
+    payload: { name: string; color: string; hoist: boolean; permissions: ServerRolePermissions },
+  ) {
+    return request<{ role: ServerRole; server: Server }>(`/api/servers/${serverId}/roles`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateRole(
+    serverId: string,
+    roleId: string,
+    patch: Partial<{ name: string; color: string; hoist: boolean; permissions: ServerRolePermissions }>,
+  ) {
+    return request<{ server: Server }>(`/api/servers/${serverId}/roles/${roleId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  deleteRole(serverId: string, roleId: string) {
+    return request<{ server: Server }>(`/api/servers/${serverId}/roles/${roleId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  addServerEmoji(serverId: string, payload: { name: string; url: string }) {
+    return request<{ server: Server }>(`/api/servers/${serverId}/emojis`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteServerEmoji(serverId: string, emojiId: string) {
+    return request<{ server: Server }>(`/api/servers/${serverId}/emojis/${emojiId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  updateServerMember(
+    serverId: string,
+    userId: string,
+    patch: { role?: 'admin' | 'member'; roleIds?: string[]; nickname?: string },
+  ) {
+    return request<{ server: Server }>(`/api/servers/${serverId}/members/${userId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  kickMember(serverId: string, userId: string) {
+    return request<{ server: Server }>(`/api/servers/${serverId}/members/${userId}/kick`, {
+      method: 'POST',
+    });
+  },
+
+  banMember(serverId: string, userId: string, reason?: string) {
+    return request<{ server: Server }>(`/api/servers/${serverId}/members/${userId}/ban`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    });
+  },
+
+  unbanMember(serverId: string, userId: string) {
+    return request<{ server: Server }>(`/api/servers/${serverId}/bans/${userId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  joinByInvite(code: string) {
+    return request<{ server: Server; users: Record<string, PublicUser> }>('/api/invites/join', {
+      method: 'POST',
+      body: JSON.stringify({ code }),
+    });
+  },
+
+  createChannel(
+    serverId: string,
+    payload: { name: string; type: 'text' | 'voice'; category?: string; topic?: string },
+  ) {
+    return request<{ channel: Channel; server: Server }>(`/api/servers/${serverId}/channels`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateChannel(
+    serverId: string,
+    channelId: string,
+    patch: {
+      name?: string;
+      category?: string;
+      topic?: string;
+      slowmodeSec?: number;
+      move?: 'up' | 'down';
+    },
+  ) {
+    return request<{ server: Server }>(`/api/servers/${serverId}/channels/${channelId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  deleteChannel(serverId: string, channelId: string) {
+    return request<{ server: Server }>(`/api/servers/${serverId}/channels/${channelId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  getMessages(scopeType: 'channel' | 'dm', targetId: string, query?: string) {
+    const qs = query ? `?q=${encodeURIComponent(query)}` : '';
+    return request<{ messages: Message[] }>(`/api/messages/${scopeType}/${targetId}${qs}`);
+  },
+
+  sendMessage(
+    scopeType: 'channel' | 'dm',
+    targetId: string,
+    payload: { content: string; replyToId?: string; attachment?: MessageAttachment },
+  ) {
+    return request<{ message: Message }>(`/api/messages/${scopeType}/${targetId}`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  editMessage(
+    scopeType: 'channel' | 'dm',
+    targetId: string,
+    messageId: string,
+    payload: { content?: string; pinned?: boolean },
+  ) {
+    return request<{ message: Message }>(`/api/messages/${scopeType}/${targetId}/${messageId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  toggleReaction(scopeType: 'channel' | 'dm', targetId: string, messageId: string, emoji: string) {
+    return request<{ message: Message }>(`/api/messages/${scopeType}/${targetId}/${messageId}/react`, {
+      method: 'POST',
+      body: JSON.stringify({ emoji }),
+    });
+  },
+
+  deleteMessage(scopeType: 'channel' | 'dm', targetId: string, messageId: string) {
+    return request<{ ok: boolean }>(`/api/messages/${scopeType}/${targetId}/${messageId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  sendFriendRequest(query: string) {
+    return request<{ friendship: Friendship; targetUser: PublicUser }>('/api/friends/request', {
+      method: 'POST',
+      body: JSON.stringify({ query }),
+    });
+  },
+
+  respondFriend(friendshipId: string, action: 'accept' | 'decline' | 'remove') {
+    return request<{ friendship?: Friendship; ok?: boolean }>(`/api/friends/${friendshipId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ action }),
+    });
+  },
+
+  openDm(userId: string) {
+    return request<{ thread: DMThread; targetUser: PublicUser }>('/api/dms', {
+      method: 'POST',
+      body: JSON.stringify({ userId }),
+    });
+  },
+
+  searchDirectory(q: string) {
+    return request<{ users: PublicUser[] }>(`/api/users/directory?q=${encodeURIComponent(q)}`);
+  },
+};
+
+export function fileToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error('Could not read file.'));
+    reader.readAsDataURL(file);
+  });
+}

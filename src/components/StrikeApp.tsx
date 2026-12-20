@@ -1,0 +1,1350 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  ChevronDown,
+  Compass,
+  Crown,
+  Flame,
+  Hash,
+  HeadphoneOff,
+  LogOut,
+  MessageSquare,
+  MicOff,
+  Plus,
+  Rocket,
+  Settings,
+  Shield,
+  UserPlus,
+  Users,
+  Volume2,
+  X,
+} from 'lucide-react';
+import { api } from '../lib/api';
+import { strikeSocket } from '../lib/ws';
+import {
+  AuthUser,
+  BootstrapPayload,
+  DMThread,
+  Friendship,
+  getNameColorClass,
+  getServerBoostLevel,
+  Message,
+  OfficialServerSummary,
+  PolicyPageId,
+  PresenceStatus,
+  PublicUser,
+  Server,
+  STATUS_LABELS,
+  VoiceParticipant,
+} from '../types';
+import { Avatar, FlareBadge, StrikeMark } from './Avatar';
+import { ChatView } from './ChatView';
+import { FlareView } from './FlareView';
+import { FriendsView } from './FriendsView';
+import { ProfileSetupModal } from './ProfileSetupModal';
+import {
+  CreateChannelModal,
+  CreateOrJoinServerModal,
+  InviteModal,
+} from './ServerModal';
+import { ServerSettingsView } from './ServerSettingsView';
+import { VoicePanel } from './VoicePanel';
+
+interface StrikeAppProps {
+  initialData: BootstrapPayload;
+  pendingInviteCode?: string;
+  onConsumeInvite: () => void;
+  onLogout: () => void;
+  onOpenPolicy: (page: PolicyPageId) => void;
+}
+
+export function StrikeApp({
+  initialData,
+  pendingInviteCode,
+  onConsumeInvite,
+  onLogout,
+  onOpenPolicy,
+}: StrikeAppProps) {
+  const [me, setMe] = useState<AuthUser>(initialData.me);
+  const [users, setUsers] = useState<Record<string, PublicUser>>(initialData.users);
+  const [servers, setServers] = useState<Server[]>(initialData.servers);
+  const [friendships, setFriendships] = useState<Friendship[]>(initialData.friendships);
+  const [dmThreads, setDmThreads] = useState<DMThread[]>(initialData.dmThreads);
+  const [presence, setPresence] = useState<Record<string, PresenceStatus>>(initialData.presence);
+  const [voiceStates, setVoiceStates] = useState<Record<string, VoiceParticipant[]>>(initialData.voiceStates);
+  const [officialServer, setOfficialServer] = useState<OfficialServerSummary | null>(
+    initialData.officialServer || null,
+  );
+
+  // Navigation state
+  const [activeServerId, setActiveServerId] = useState<string>(
+    initialData.servers[0]?.id || 'home',
+  );
+  const [activeChannelId, setActiveChannelId] = useState<string>(
+    initialData.servers[0]?.channels.find((c) => c.type === 'text')?.id || '',
+  );
+  const [activeDmId, setActiveDmId] = useState<string | null>(null);
+  const [homeTab, setHomeTab] = useState<'friends' | 'flare'>('friends');
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [memberListOpen, setMemberListOpen] = useState(true);
+  const [serverMenuOpen, setServerMenuOpen] = useState(false);
+
+  // Messages cache keyed by `${scopeType}:${targetId}`
+  const [messagesMap, setMessagesMap] = useState<Record<string, Message[]>>({});
+  const [loadingMessages, setLoadingMessages] = useState(false);
+  const [typingMap, setTypingMap] = useState<Record<string, string[]>>({});
+
+  // Voice state
+  const [joinedVoiceChannelId, setJoinedVoiceChannelId] = useState<string | null>(null);
+  const [muted, setMuted] = useState(false);
+  const [deafened, setDeafened] = useState(false);
+
+  // Modals
+  const [showProfileModal, setShowProfileModal] = useState(!initialData.me.profileCompleted);
+  const [serverModal, setServerModal] = useState<'create' | 'join' | null>(null);
+  const [showInviteModal, setShowInviteModal] = useState(false);
+  const [createChannelType, setCreateChannelType] = useState<'text' | 'voice' | null>(null);
+  const [showServerSettings, setShowServerSettings] = useState(false);
+  const [inspectedUser, setInspectedUser] = useState<PublicUser | null>(null);
+
+  const activeServer = useMemo(
+    () => (activeServerId === 'home' ? null : servers.find((s) => s.id === activeServerId) || null),
+    [servers, activeServerId],
+  );
+
+  const activeChannel = useMemo(
+    () => activeServer?.channels.find((c) => c.id === activeChannelId) || null,
+    [activeServer, activeChannelId],
+  );
+
+  const activeDmThread = useMemo(
+    () => (activeServerId === 'home' && activeDmId ? dmThreads.find((t) => t.id === activeDmId) || null : null),
+    [activeServerId, activeDmId, dmThreads],
+  );
+
+  const activeVoiceInfo = useMemo(() => {
+    if (!joinedVoiceChannelId) return null;
+    for (const s of servers) {
+      const ch = s.channels.find((c) => c.id === joinedVoiceChannelId);
+      if (ch) return { server: s, channel: ch };
+    }
+    return null;
+  }, [joinedVoiceChannelId, servers]);
+
+  // Auto-join invite link passed in URL once signed in
+  useEffect(() => {
+    if (!pendingInviteCode) return;
+    onConsumeInvite();
+    api
+      .joinByInvite(pendingInviteCode)
+      .then((res) => {
+        setUsers((prev) => ({ ...prev, ...res.users }));
+        setServers((prev) => {
+          const exists = prev.some((s) => s.id === res.server.id);
+          return exists ? prev.map((s) => (s.id === res.server.id ? res.server : s)) : [...prev, res.server];
+        });
+        setActiveServerId(res.server.id);
+        const firstText = res.server.channels.find((c) => c.type === 'text');
+        if (firstText) setActiveChannelId(firstText.id);
+      })
+      .catch(() => {});
+  }, [pendingInviteCode, onConsumeInvite]);
+
+  // WebSocket live event handling (idempotent)
+  useEffect(() => {
+    const unsubscribe = strikeSocket.subscribe((event) => {
+      const type = event.type;
+
+      if (type === 'auth:ok') {
+        if (event.presence) setPresence(event.presence as Record<string, PresenceStatus>);
+        if (event.voiceStates) setVoiceStates(event.voiceStates as Record<string, VoiceParticipant[]>);
+        return;
+      }
+
+      if (type === 'presence:update' && typeof event.userId === 'string') {
+        setPresence((prev) => ({
+          ...prev,
+          [event.userId as string]: event.status as PresenceStatus,
+        }));
+        return;
+      }
+
+      if (type === 'voice:state' && event.voiceStates) {
+        setVoiceStates(event.voiceStates as Record<string, VoiceParticipant[]>);
+        return;
+      }
+
+      if (type === 'user:updated' && event.user) {
+        const u = event.user as PublicUser;
+        setUsers((prev) => ({ ...prev, [u.id]: u }));
+        return;
+      }
+
+      if (type === 'server:updated' && event.server) {
+        const updated = event.server as Server;
+        setServers((prev) => {
+          const exists = prev.some((s) => s.id === updated.id);
+          return exists ? prev.map((s) => (s.id === updated.id ? updated : s)) : [...prev, updated];
+        });
+        setOfficialServer((cur) =>
+          cur && cur.id === updated.id
+            ? {
+                id: updated.id,
+                name: updated.name,
+                description: updated.description,
+                iconUrl: updated.iconUrl || cur.iconUrl,
+                accentColor: updated.accentColor,
+                inviteCode: updated.inviteCode,
+                memberCount: updated.members.length,
+              }
+            : cur,
+        );
+        return;
+      }
+
+      if (type === 'server:deleted' && typeof event.serverId === 'string') {
+        setServers((prev) => prev.filter((s) => s.id !== event.serverId));
+        setActiveServerId((cur) => (cur === event.serverId ? 'home' : cur));
+        setOfficialServer((cur) => (cur && cur.id === event.serverId ? null : cur));
+        return;
+      }
+
+      if (type === 'message:created' && event.message) {
+        const msg = event.message as Message;
+        const key = `${msg.scopeType}:${msg.targetId}`;
+        setMessagesMap((prev) => {
+          const list = prev[key] || [];
+          if (list.some((m) => m.id === msg.id)) return prev; // idempotent
+          return { ...prev, [key]: [...list, msg] };
+        });
+        return;
+      }
+
+      if (type === 'message:updated' && event.message) {
+        const msg = event.message as Message;
+        const key = `${msg.scopeType}:${msg.targetId}`;
+        setMessagesMap((prev) => {
+          const list = prev[key] || [];
+          return { ...prev, [key]: list.map((m) => (m.id === msg.id ? msg : m)) };
+        });
+        return;
+      }
+
+      if (type === 'message:deleted') {
+        const key = `${event.scopeType}:${event.targetId}`;
+        setMessagesMap((prev) => ({
+          ...prev,
+          [key]: (prev[key] || []).filter((m) => m.id !== event.messageId),
+        }));
+        return;
+      }
+
+      if (type === 'typing:start' || type === 'typing:stop') {
+        const key = `${event.scopeType}:${event.targetId}`;
+        const uid = event.userId as string;
+        setTypingMap((prev) => {
+          const current = new Set(prev[key] || []);
+          if (type === 'typing:start') current.add(uid);
+          else current.delete(uid);
+          return { ...prev, [key]: Array.from(current) };
+        });
+        return;
+      }
+
+      if (type === 'friend:updated' && event.friendship) {
+        const f = event.friendship as Friendship;
+        if (event.users) {
+          setUsers((prev) => ({ ...prev, ...(event.users as Record<string, PublicUser>) }));
+        }
+        setFriendships((prev) => {
+          const exists = prev.some((x) => x.id === f.id);
+          return exists ? prev.map((x) => (x.id === f.id ? f : x)) : [...prev, f];
+        });
+        return;
+      }
+
+      if (type === 'friend:removed' && typeof event.friendshipId === 'string') {
+        setFriendships((prev) => prev.filter((f) => f.id !== event.friendshipId));
+        return;
+      }
+
+      if (type === 'dm:created' && event.thread) {
+        const t = event.thread as DMThread;
+        if (event.users) {
+          setUsers((prev) => ({ ...prev, ...(event.users as Record<string, PublicUser>) }));
+        }
+        setDmThreads((prev) => (prev.some((x) => x.id === t.id) ? prev : [t, ...prev]));
+      }
+    });
+
+    return unsubscribe;
+  }, []);
+
+  // Refresh official server metadata whenever Join modal opens
+  useEffect(() => {
+    if (serverModal !== 'join') return;
+    let cancelled = false;
+    api
+      .getOfficialServer()
+      .then((res) => {
+        if (!cancelled) setOfficialServer(res.officialServer);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [serverModal]);
+
+  // Load messages when active channel or DM changes
+  const activeScope: { scopeType: 'channel' | 'dm'; targetId: string } | null = useMemo(() => {
+    if (activeServerId === 'home' && activeDmThread) {
+      return { scopeType: 'dm', targetId: activeDmThread.id };
+    }
+    if (activeChannel && activeChannel.type === 'text') {
+      return { scopeType: 'channel', targetId: activeChannel.id };
+    }
+    return null;
+  }, [activeServerId, activeDmThread, activeChannel]);
+
+  useEffect(() => {
+    if (!activeScope) return;
+    const key = `${activeScope.scopeType}:${activeScope.targetId}`;
+    let cancelled = false;
+    setLoadingMessages(!messagesMap[key]);
+    api
+      .getMessages(activeScope.scopeType, activeScope.targetId)
+      .then((res) => {
+        if (!cancelled) {
+          setMessagesMap((prev) => ({ ...prev, [key]: res.messages }));
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoadingMessages(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeScope?.scopeType, activeScope?.targetId]);
+
+  function selectServer(server: Server) {
+    setActiveServerId(server.id);
+    setActiveDmId(null);
+    setServerMenuOpen(false);
+    const firstText = server.channels.find((c) => c.type === 'text');
+    setActiveChannelId(firstText?.id || '');
+  }
+
+  function joinVoiceChannel(channelId: string) {
+    if (joinedVoiceChannelId === channelId) return;
+    setJoinedVoiceChannelId(channelId);
+    strikeSocket.send({ type: 'voice:join', channelId, muted, deafened });
+  }
+
+  function leaveVoiceChannel() {
+    setJoinedVoiceChannelId(null);
+    strikeSocket.send({ type: 'voice:leave' });
+  }
+
+  function toggleMute() {
+    const next = !muted;
+    setMuted(next);
+    if (joinedVoiceChannelId) {
+      strikeSocket.send({ type: 'voice:update', muted: next, deafened });
+    }
+  }
+
+  function toggleDeafen() {
+    const next = !deafened;
+    setDeafened(next);
+    if (joinedVoiceChannelId) {
+      strikeSocket.send({ type: 'voice:update', muted: next ? true : muted, deafened: next });
+    }
+  }
+
+  async function handleOpenDm(userId: string) {
+    const res = await api.openDm(userId);
+    setUsers((prev) => ({ ...prev, [res.targetUser.id]: res.targetUser }));
+    setDmThreads((prev) => (prev.some((t) => t.id === res.thread.id) ? prev : [res.thread, ...prev]));
+    setActiveServerId('home');
+    setActiveDmId(res.thread.id);
+    setInspectedUser(null);
+    setMobileNavOpen(false);
+  }
+
+  async function handleInviteFriend(friend: PublicUser, inviteLink: string) {
+    const res = await api.openDm(friend.id);
+    setDmThreads((prev) => (prev.some((t) => t.id === res.thread.id) ? prev : [res.thread, ...prev]));
+    await api.sendMessage('dm', res.thread.id, {
+      content: `Join my server ${activeServer?.name || 'on Strike'}: ${inviteLink}`,
+    });
+  }
+
+  async function handleLeaveServer() {
+    if (!activeServer) return;
+    await api.leaveServer(activeServer.id);
+    setServers((prev) => prev.filter((s) => s.id !== activeServer.id));
+    setActiveServerId('home');
+    setServerMenuOpen(false);
+  }
+
+  async function handleBoostActiveServer() {
+    if (!activeServer) return;
+    if (me.plan !== 'flare') {
+      setServerMenuOpen(false);
+      setActiveServerId('home');
+      setActiveDmId(null);
+      setHomeTab('flare');
+      return;
+    }
+    try {
+      const res = await api.toggleServerBoost(activeServer.id);
+      setServers((prev) => prev.map((s) => (s.id === res.server.id ? res.server : s)));
+      setMe(res.me);
+      setUsers((prev) => ({ ...prev, [res.user.id]: res.user }));
+    } catch {
+      // handled gracefully
+    } finally {
+      setServerMenuOpen(false);
+    }
+  }
+
+  async function handleQuickAddFriend(target: PublicUser) {
+    const res = await api.sendFriendRequest(`${target.username}#${target.tag}`);
+    setFriendships((prev) => {
+      const exists = prev.some((f) => f.id === res.friendship.id);
+      return exists ? prev.map((f) => (f.id === res.friendship.id ? res.friendship : f)) : [...prev, res.friendship];
+    });
+    setInspectedUser(null);
+  }
+
+  const incomingPendingCount = friendships.filter(
+    (f) => f.status === 'pending' && f.recipientId === me.id,
+  ).length;
+
+  const acceptedFriends: PublicUser[] = friendships
+    .filter((f) => f.status === 'accepted')
+    .map((f) => users[f.requesterId === me.id ? f.recipientId : f.requesterId])
+    .filter((u): u is PublicUser => Boolean(u));
+
+  // Categorized channels for active server
+  const channelGroups = useMemo(() => {
+    if (!activeServer) return [];
+    const grouped = new Map<string, Server['channels']>();
+    for (const ch of activeServer.channels) {
+      const arr = grouped.get(ch.category) || [];
+      arr.push(ch);
+      grouped.set(ch.category, arr);
+    }
+    return Array.from(grouped.entries());
+  }, [activeServer]);
+
+  const myRole = activeServer?.members.find((m) => m.userId === me.id)?.role;
+  const canManageServer = myRole === 'owner' || myRole === 'admin';
+  const canCreateChannel = canManageServer;
+
+  // Online / Offline member roster
+  const memberRoster = useMemo(() => {
+    if (!activeServer) return { online: [], offline: [] };
+    const entries = activeServer.members
+      .map((m) => ({ member: m, user: users[m.userId] }))
+      .filter((e): e is { member: Server['members'][number]; user: PublicUser } => Boolean(e.user));
+    const online = entries.filter((e) => {
+      const st = presence[e.user.id] || 'offline';
+      return st !== 'offline' && st !== 'invisible';
+    });
+    const offline = entries.filter((e) => {
+      const st = presence[e.user.id] || 'offline';
+      return st === 'offline' || st === 'invisible';
+    });
+    return { online, offline };
+  }, [activeServer, users, presence]);
+
+  const activeScopeKey = activeScope ? `${activeScope.scopeType}:${activeScope.targetId}` : '';
+  const activeMessages = activeScopeKey ? messagesMap[activeScopeKey] || [] : [];
+  const activeTypingIds = activeScopeKey ? typingMap[activeScopeKey] || [] : [];
+  const activeDmPeer = activeDmThread
+    ? users[activeDmThread.participantIds.find((id) => id !== me.id) || '']
+    : undefined;
+
+  return (
+    <div className="h-screen w-screen flex overflow-hidden bg-[#111318] text-[#E8ECF2] relative">
+      {/* Mobile backdrop */}
+      {mobileNavOpen && (
+        <div
+          onClick={() => setMobileNavOpen(false)}
+          className="md:hidden fixed inset-0 z-30 bg-black/60"
+        />
+      )}
+
+      {/* Left Server Rail + Channel Sidebar */}
+      <div
+        className={`fixed md:static inset-y-0 left-0 z-40 flex shrink-0 transition-transform duration-200 md:translate-x-0 ${
+          mobileNavOpen ? 'translate-x-0' : '-translate-x-full'
+        }`}
+      >
+        {/* 72px Server Rail */}
+        <nav
+          aria-label="Servers"
+          className="w-[72px] bg-[#111318] border-r border-white/[0.05] flex flex-col items-center py-3 gap-2 overflow-y-auto strike-scroll shrink-0"
+        >
+          {/* Home / Friends & DMs */}
+          <div className="relative group flex items-center justify-center w-full">
+            <span
+              className={`absolute left-0 w-1 bg-white rounded-r-full transition-all ${
+                activeServerId === 'home' ? 'h-9' : 'h-0 group-hover:h-5'
+              }`}
+            />
+            <button
+              type="button"
+              onClick={() => {
+                setActiveServerId('home');
+                setActiveDmId(null);
+              }}
+              title="Friends & Direct Messages"
+              aria-label="Friends and Direct Messages"
+              className={`relative w-12 h-12 flex items-center justify-center transition-all duration-150 ${
+                activeServerId === 'home'
+                  ? 'rounded-2xl bg-[#EF5338]'
+                  : 'rounded-[24px] bg-[#1E222B] hover:rounded-2xl hover:bg-[#EF5338]'
+              }`}
+            >
+              <StrikeMark className="w-7 h-7" />
+              {incomingPendingCount > 0 && (
+                <span className="absolute -bottom-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#DC2626] border-2 border-[#111318] text-[10px] font-bold text-white flex items-center justify-center tabular-nums">
+                  {incomingPendingCount}
+                </span>
+              )}
+            </button>
+          </div>
+
+          <div className="w-8 h-px bg-white/[0.1] my-1 shrink-0" />
+
+          {/* User Servers */}
+          {servers.map((srv) => {
+            const active = activeServerId === srv.id;
+            const initials = srv.name
+              .split(/\s+/)
+              .map((w) => w[0])
+              .join('')
+              .slice(0, 2)
+              .toUpperCase();
+            return (
+              <div key={srv.id} className="relative group flex items-center justify-center w-full">
+                <span
+                  className={`absolute left-0 w-1 bg-white rounded-r-full transition-all ${
+                    active ? 'h-9' : 'h-0 group-hover:h-5'
+                  }`}
+                />
+                <button
+                  type="button"
+                  onClick={() => selectServer(srv)}
+                  title={srv.name}
+                  aria-label={srv.name}
+                  style={srv.iconUrl ? undefined : { backgroundColor: active ? srv.accentColor : '#1E222B' }}
+                  className={`w-12 h-12 overflow-hidden flex items-center justify-center text-sm font-bold text-white transition-all duration-150 ${
+                    active ? 'rounded-2xl' : 'rounded-[24px] hover:rounded-2xl hover:opacity-95'
+                  }`}
+                >
+                  {srv.iconUrl ? (
+                    <img
+                      src={srv.iconUrl}
+                      alt={srv.name}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <span>{initials}</span>
+                  )}
+                </button>
+              </div>
+            );
+          })}
+
+          {/* Create Server */}
+          <button
+            type="button"
+            onClick={() => setServerModal('create')}
+            title="Create a server"
+            aria-label="Create a server"
+            className="w-12 h-12 rounded-[24px] hover:rounded-2xl bg-[#1E222B] hover:bg-[#16A34A] text-[#4ADE80] hover:text-white flex items-center justify-center transition-all duration-150 shrink-0"
+          >
+            <Plus className="w-5 h-5" />
+          </button>
+
+          {/* Join by Invite */}
+          <button
+            type="button"
+            onClick={() => setServerModal('join')}
+            title="Join a server with invite code"
+            aria-label="Join a server with invite code"
+            className="w-12 h-12 rounded-[24px] hover:rounded-2xl bg-[#1E222B] hover:bg-[#EF5338] text-[#8B93A7] hover:text-white flex items-center justify-center transition-all duration-150 shrink-0"
+          >
+            <Compass className="w-5 h-5" />
+          </button>
+        </nav>
+
+        {/* 240px Channel / DM Sidebar */}
+        <aside className="w-[240px] bg-[#161920] border-r border-white/[0.06] flex flex-col shrink-0">
+          {activeServer ? (
+            <>
+              <div className="relative h-12 px-4 border-b border-white/[0.06] flex items-center justify-between shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setServerMenuOpen((v) => !v)}
+                  className="flex-1 flex items-center justify-between text-left min-w-0"
+                >
+                  <span className="font-[var(--font-display)] text-[15px] font-bold text-white truncate">
+                    {activeServer.name}
+                  </span>
+                  <ChevronDown className="w-4 h-4 text-[#8B93A7] shrink-0 ml-1.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowServerSettings(true);
+                    setServerMenuOpen(false);
+                  }}
+                  title="Server settings"
+                  aria-label="Open server settings"
+                  className="w-7 h-7 ml-1 rounded-md flex items-center justify-center text-[#8B93A7] hover:text-white hover:bg-white/[0.08] shrink-0 transition-colors"
+                >
+                  <Settings className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMobileNavOpen(false)}
+                  aria-label="Close navigation"
+                  className="md:hidden ml-1 text-[#8B93A7] hover:text-white"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+
+                {serverMenuOpen && (
+                  <div className="absolute left-3 right-3 top-11 z-30 rounded-xl bg-[#111318] border border-white/[0.1] p-1.5 shadow-2xl space-y-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowInviteModal(true);
+                        setServerMenuOpen(false);
+                      }}
+                      className="w-full px-3 py-2 rounded-lg text-left text-xs font-medium text-[#EF5338] hover:bg-[#EF5338]/15 flex items-center justify-between"
+                    >
+                      <span>Invite friends</span>
+                      <UserPlus className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleBoostActiveServer()}
+                      className="w-full px-3 py-2 rounded-lg text-left text-xs font-medium text-[#FF9B5C] hover:bg-[#FF7A2F]/15 flex items-center justify-between"
+                    >
+                      <span>
+                        {(activeServer.boostedBy || []).includes(me.id)
+                          ? 'Remove server boost'
+                          : 'Boost server'}
+                        {activeServer.boosts > 0
+                          ? ` (${activeServer.boosts} · ${getServerBoostLevel(activeServer.boosts).label})`
+                          : ''}
+                      </span>
+                      <Rocket className="w-3.5 h-3.5" />
+                    </button>
+                    {canCreateChannel && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCreateChannelType('text');
+                          setServerMenuOpen(false);
+                        }}
+                        className="w-full px-3 py-2 rounded-lg text-left text-xs font-medium text-[#CBD2DF] hover:bg-white/[0.06] flex items-center justify-between"
+                      >
+                        <span>Create channel</span>
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowServerSettings(true);
+                        setServerMenuOpen(false);
+                      }}
+                      className="w-full px-3 py-2 rounded-lg text-left text-xs font-medium text-[#CBD2DF] hover:bg-white/[0.06] flex items-center justify-between"
+                    >
+                      <span>Server settings</span>
+                      <Settings className="w-3.5 h-3.5" />
+                    </button>
+                    {activeServer.ownerId !== me.id && (
+                      <button
+                        type="button"
+                        onClick={() => void handleLeaveServer()}
+                        className="w-full px-3 py-2 rounded-lg text-left text-xs font-medium text-[#F87171] hover:bg-[#DC2626]/15 flex items-center justify-between"
+                      >
+                        <span>Leave server</span>
+                        <LogOut className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex-1 overflow-y-auto strike-scroll px-2 py-3 space-y-5">
+                {channelGroups.map(([category, channels]) => (
+                  <div key={category} className="space-y-0.5">
+                    <div className="flex items-center justify-between px-2 pb-1">
+                      <span className="text-[11px] font-semibold text-[#6B7488] truncate">
+                        {category}
+                      </span>
+                      {canCreateChannel && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCreateChannelType(channels[0]?.type === 'voice' ? 'voice' : 'text')
+                          }
+                          aria-label={`Add channel to ${category}`}
+                          className="text-[#6B7488] hover:text-white"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+
+                    {channels.map((ch) => {
+                      const isText = ch.type === 'text';
+                      const selected = isText && activeChannelId === ch.id;
+                      const voiceMembers = !isText ? voiceStates[ch.id] || [] : [];
+                      const isJoinedHere = joinedVoiceChannelId === ch.id;
+
+                      return (
+                        <div key={ch.id}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isText) {
+                                setActiveChannelId(ch.id);
+                                setMobileNavOpen(false);
+                              } else {
+                                joinVoiceChannel(ch.id);
+                              }
+                            }}
+                            className={`w-full px-2 py-1.5 rounded-md flex items-center gap-2 text-sm transition-colors ${
+                              selected || isJoinedHere
+                                ? 'bg-white/[0.09] text-white font-medium'
+                                : 'text-[#8B93A7] hover:text-[#E8ECF2] hover:bg-white/[0.04]'
+                            }`}
+                          >
+                            {isText ? (
+                              <Hash className="w-4 h-4 shrink-0 text-[#6B7488]" />
+                            ) : (
+                              <Volume2
+                                className={`w-4 h-4 shrink-0 ${
+                                  isJoinedHere ? 'text-[#16A34A]' : 'text-[#6B7488]'
+                                }`}
+                              />
+                            )}
+                            <span className="truncate">{ch.name}</span>
+                          </button>
+
+                          {!isText && voiceMembers.length > 0 && (
+                            <div className="pl-7 pr-2 py-1 space-y-1">
+                              {voiceMembers.map((vm) => {
+                                const u = users[vm.userId] || (vm.userId === me.id ? me : undefined);
+                                if (!u) return null;
+                                return (
+                                  <div
+                                    key={vm.userId}
+                                    className="flex items-center justify-between gap-2 text-xs text-[#CBD2DF]"
+                                  >
+                                    <div className="flex items-center gap-2 min-w-0">
+                                      <Avatar src={u.avatarUrl} name={u.displayName} size="xs" />
+                                      <span className="truncate">{u.displayName}</span>
+                                    </div>
+                                    <div className="flex items-center gap-1 shrink-0 text-[#8B93A7]">
+                                      {vm.muted && <MicOff className="w-3 h-3" />}
+                                      {vm.deafened && <HeadphoneOff className="w-3 h-3" />}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="h-12 px-4 border-b border-white/[0.06] flex items-center justify-between shrink-0">
+                <span className="font-[var(--font-display)] text-[15px] font-bold text-white">
+                  Strike
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setMobileNavOpen(false)}
+                  aria-label="Close navigation"
+                  className="md:hidden text-[#8B93A7] hover:text-white"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="flex-1 overflow-y-auto strike-scroll px-2 py-3 space-y-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveDmId(null);
+                    setHomeTab('friends');
+                    setMobileNavOpen(false);
+                  }}
+                  className={`w-full px-3 py-2 rounded-lg flex items-center justify-between text-sm font-medium transition-colors ${
+                    !activeDmId && homeTab === 'friends'
+                      ? 'bg-white/[0.1] text-white'
+                      : 'text-[#8B93A7] hover:text-white hover:bg-white/[0.04]'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Users className="w-4 h-4" />
+                    <span>Friends</span>
+                  </span>
+                  {incomingPendingCount > 0 && (
+                    <span className="text-xs font-mono font-semibold text-[#EF5338] tabular-nums">
+                      {incomingPendingCount}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveDmId(null);
+                    setHomeTab('flare');
+                    setMobileNavOpen(false);
+                  }}
+                  className={`w-full px-3 py-2 rounded-lg flex items-center justify-between text-sm font-medium transition-colors ${
+                    !activeDmId && homeTab === 'flare'
+                      ? 'bg-[#EF5338]/18 text-white'
+                      : 'text-[#8B93A7] hover:text-white hover:bg-white/[0.04]'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Flame className="w-4 h-4 text-[#FF7A2F]" fill="currentColor" />
+                    <span>Flare</span>
+                  </span>
+                  {me.plan !== 'free' && (
+                    <span className="text-[11px] font-medium text-[#FF9B5C]">Active</span>
+                  )}
+                </button>
+
+                <div className="space-y-1 pt-2">
+                  <div className="px-2 text-[11px] font-semibold text-[#6B7488]">
+                    Direct messages
+                  </div>
+                  {dmThreads.length === 0 ? (
+                    <p className="px-2 py-2 text-xs text-[#6B7488]">
+                      Add a friend to start a direct message.
+                    </p>
+                  ) : (
+                    dmThreads.map((thread) => {
+                      const otherId = thread.participantIds.find((id) => id !== me.id) || '';
+                      const peer = users[otherId];
+                      if (!peer) return null;
+                      const selected = activeDmId === thread.id;
+                      return (
+                        <button
+                          key={thread.id}
+                          type="button"
+                          onClick={() => {
+                            setActiveDmId(thread.id);
+                            setMobileNavOpen(false);
+                          }}
+                          className={`w-full px-2 py-1.5 rounded-lg flex items-center gap-2.5 text-left transition-colors ${
+                            selected
+                              ? 'bg-white/[0.1] text-white'
+                              : 'text-[#8B93A7] hover:text-white hover:bg-white/[0.04]'
+                          }`}
+                        >
+                          <Avatar
+                            src={peer.avatarUrl}
+                            name={peer.displayName}
+                            size="sm"
+                            status={presence[peer.id] || 'offline'}
+                            showStatus
+                            ringColor="border-[#161920]"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="text-sm font-medium truncate">{peer.displayName}</div>
+                            {peer.customStatus && (
+                              <div className="text-[11px] text-[#6B7488] truncate">
+                                {peer.customStatus}
+                              </div>
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+
+              <div className="px-3 py-2.5 border-t border-white/[0.05] flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#6B7488] shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onOpenPolicy('pricing')}
+                  className="hover:text-[#E8ECF2] transition-colors"
+                >
+                  Pricing
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenPolicy('contact')}
+                  className="hover:text-[#E8ECF2] transition-colors"
+                >
+                  Contact
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenPolicy('privacy')}
+                  className="hover:text-[#E8ECF2] transition-colors"
+                >
+                  Privacy
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenPolicy('terms')}
+                  className="hover:text-[#E8ECF2] transition-colors"
+                >
+                  Terms
+                </button>
+              </div>
+            </>
+          )}
+
+          {/* Voice connection bar */}
+          {activeVoiceInfo && (
+            <VoicePanel
+              channel={activeVoiceInfo.channel}
+              serverName={activeVoiceInfo.server.name}
+              myUserId={me.id}
+              participants={voiceStates[activeVoiceInfo.channel.id] || []}
+              users={users}
+              muted={muted}
+              deafened={deafened}
+              onToggleMute={toggleMute}
+              onToggleDeafen={toggleDeafen}
+              onLeave={leaveVoiceChannel}
+            />
+          )}
+
+          {/* Current user dock */}
+          <div className="h-[58px] px-2.5 bg-[#12141A] border-t border-white/[0.06] flex items-center justify-between gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowProfileModal(true)}
+              className="flex items-center gap-2.5 min-w-0 flex-1 text-left rounded-lg p-1 hover:bg-white/[0.05] transition-colors"
+            >
+              <Avatar
+                src={me.avatarUrl}
+                name={me.displayName}
+                size="sm"
+                frame={me.avatarFrame}
+                status={me.status === 'invisible' ? 'invisible' : presence[me.id] || me.status}
+                showStatus
+                ringColor="border-[#12141A]"
+              />
+              <div className="min-w-0">
+                <div className="flex items-center gap-1 min-w-0">
+                  <span
+                    className={`text-[13px] font-semibold truncate leading-tight ${getNameColorClass(me.nameColor)}`}
+                  >
+                    {me.displayName}
+                  </span>
+                  <FlareBadge plan={me.plan} size="xs" />
+                </div>
+                <div className="text-[11px] text-[#8B93A7] font-mono truncate leading-tight">
+                  @{me.username}#{me.tag}
+                </div>
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowProfileModal(true)}
+              title="Edit profile & settings"
+              aria-label="Edit profile and settings"
+              className="w-8 h-8 rounded-md flex items-center justify-center text-[#8B93A7] hover:text-white hover:bg-white/[0.08] shrink-0 transition-colors"
+            >
+              <Settings className="w-4 h-4" />
+            </button>
+          </div>
+        </aside>
+      </div>
+
+      {/* Main Content Area */}
+      {activeServerId === 'home' && !activeDmThread ? (
+        homeTab === 'flare' ? (
+          <FlareView
+            me={me}
+            servers={servers}
+            onUserUpdated={(updatedMe, updatedUser) => {
+              setMe(updatedMe);
+              setUsers((prev) => ({ ...prev, [updatedUser.id]: updatedUser }));
+            }}
+            onServerUpdated={(updatedSrv) => {
+              setServers((prev) => prev.map((s) => (s.id === updatedSrv.id ? updatedSrv : s)));
+            }}
+            onOpenPolicy={onOpenPolicy}
+          />
+        ) : (
+          <FriendsView
+            myUserId={me.id}
+            users={users}
+            friendships={friendships}
+            presence={presence}
+            onOpenDm={(uid) => void handleOpenDm(uid)}
+            onFriendshipChanged={(friendship, extraUsers) => {
+              if (extraUsers) setUsers((prev) => ({ ...prev, ...extraUsers }));
+              setFriendships((prev) => {
+                const exists = prev.some((f) => f.id === friendship.id);
+                return exists
+                  ? prev.map((f) => (f.id === friendship.id ? friendship : f))
+                  : [...prev, friendship];
+              });
+            }}
+            onFriendshipRemoved={(friendshipId) => {
+              setFriendships((prev) => prev.filter((f) => f.id !== friendshipId));
+            }}
+          />
+        )
+      ) : activeScope ? (
+        <ChatView
+          scopeType={activeScope.scopeType}
+          targetId={activeScope.targetId}
+          title={
+            activeScope.scopeType === 'channel'
+              ? activeChannel?.name || 'general'
+              : activeDmPeer?.displayName || 'Direct Message'
+          }
+          subtitle={
+            activeScope.scopeType === 'channel'
+              ? activeChannel?.topic
+              : activeDmPeer?.customStatus ||
+                (activeDmPeer ? STATUS_LABELS[presence[activeDmPeer.id] || 'offline'] : undefined)
+          }
+          dmPeer={activeDmPeer}
+          myUser={me}
+          users={users}
+          presence={presence}
+          messages={activeMessages}
+          loading={loadingMessages}
+          canManageMessages={Boolean(canManageServer)}
+          showMemberToggle={Boolean(activeServer)}
+          memberListOpen={memberListOpen}
+          typingUserIds={activeTypingIds}
+          onToggleMemberList={() => setMemberListOpen((v) => !v)}
+          onToggleMobileNav={() => setMobileNavOpen(true)}
+          onMessageCreated={(msg) => {
+            const key = `${msg.scopeType}:${msg.targetId}`;
+            setMessagesMap((prev) => {
+              const list = prev[key] || [];
+              if (list.some((m) => m.id === msg.id)) return prev;
+              return { ...prev, [key]: [...list, msg] };
+            });
+          }}
+          onMessageUpdated={(msg) => {
+            const key = `${msg.scopeType}:${msg.targetId}`;
+            setMessagesMap((prev) => ({
+              ...prev,
+              [key]: (prev[key] || []).map((m) => (m.id === msg.id ? msg : m)),
+            }));
+          }}
+          onMessageDeleted={(messageId) => {
+            setMessagesMap((prev) => ({
+              ...prev,
+              [activeScopeKey]: (prev[activeScopeKey] || []).filter((m) => m.id !== messageId),
+            }));
+          }}
+          onOpenUserProfile={(u) => setInspectedUser(u)}
+        />
+      ) : (
+        <div className="flex-1 flex flex-col items-center justify-center bg-[#1C2029] p-6 text-center space-y-3">
+          <p className="text-sm text-[#8B93A7]">Select a text channel to start chatting.</p>
+          <button
+            type="button"
+            onClick={() => setCreateChannelType('text')}
+            className="px-4 py-2 rounded-lg bg-[#EF5338] text-sm font-semibold text-white"
+          >
+            Create channel
+          </button>
+        </div>
+      )}
+
+      {/* Right Member Roster */}
+      {activeServer && memberListOpen && (
+        <aside className="hidden lg:flex w-[240px] bg-[#161920] border-l border-white/[0.06] flex-col overflow-y-auto strike-scroll px-3 py-4 space-y-5 shrink-0">
+          {memberRoster.online.length > 0 && (
+            <div className="space-y-1">
+              <div className="px-2 pb-1 text-[11px] font-semibold text-[#6B7488] tabular-nums">
+                Online — {memberRoster.online.length}
+              </div>
+              {memberRoster.online.map(({ member, user }) => (
+                <button
+                  key={user.id}
+                  type="button"
+                  onClick={() => setInspectedUser(user)}
+                  className="w-full px-2 py-1.5 rounded-lg hover:bg-white/[0.05] flex items-center gap-2.5 text-left transition-colors"
+                >
+                  <Avatar
+                    src={user.avatarUrl}
+                    name={user.displayName}
+                    size="sm"
+                    frame={user.avatarFrame}
+                    status={presence[user.id] || 'online'}
+                    showStatus
+                    ringColor="border-[#161920]"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`text-sm font-medium truncate ${getNameColorClass(user.nameColor)}`}
+                      >
+                        {user.displayName}
+                      </span>
+                      <FlareBadge plan={user.plan} size="xs" />
+                      {member.role === 'owner' && <Crown className="w-3.5 h-3.5 text-[#D97706] shrink-0" />}
+                      {member.role === 'admin' && <Shield className="w-3.5 h-3.5 text-[#EF5338] shrink-0" />}
+                    </div>
+                    {user.customStatus && (
+                      <div className="text-[11px] text-[#8B93A7] truncate">{user.customStatus}</div>
+                    )}
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {memberRoster.offline.length > 0 && (
+            <div className="space-y-1">
+              <div className="px-2 pb-1 text-[11px] font-semibold text-[#6B7488] tabular-nums">
+                Offline — {memberRoster.offline.length}
+              </div>
+              {memberRoster.offline.map(({ member, user }) => (
+                <button
+                  key={user.id}
+                  type="button"
+                  onClick={() => setInspectedUser(user)}
+                  className="w-full px-2 py-1.5 rounded-lg hover:bg-white/[0.05] flex items-center gap-2.5 text-left opacity-55 hover:opacity-100 transition-all"
+                >
+                  <Avatar
+                    src={user.avatarUrl}
+                    name={user.displayName}
+                    size="sm"
+                    status="offline"
+                    showStatus
+                    ringColor="border-[#161920]"
+                  />
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-sm font-medium text-[#CBD2DF] truncate">
+                      {user.displayName}
+                    </span>
+                    {member.role === 'owner' && <Crown className="w-3.5 h-3.5 text-[#D97706] shrink-0" />}
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
+        </aside>
+      )}
+
+      {/* User Profile Popover Modal */}
+      {inspectedUser && (
+        <div
+          onClick={() => setInspectedUser(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xs rounded-2xl overflow-hidden bg-[#181B23] border border-white/[0.1] shadow-2xl"
+          >
+            <div
+              className="h-20 relative"
+              style={
+                inspectedUser.bannerGradient && inspectedUser.bannerGradient !== 'none'
+                  ? { backgroundImage: inspectedUser.bannerGradient }
+                  : { backgroundColor: inspectedUser.bannerColor || '#232732' }
+              }
+            >
+              <button
+                type="button"
+                onClick={() => setInspectedUser(null)}
+                aria-label="Close profile"
+                className="w-7 h-7 rounded-full bg-black/40 hover:bg-black/60 text-white flex items-center justify-center absolute top-3 right-3"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="px-5 pb-5">
+              <div className="-mt-10 mb-3 inline-block rounded-full p-1 bg-[#181B23]">
+                <Avatar
+                  src={inspectedUser.avatarUrl}
+                  name={inspectedUser.displayName}
+                  size="lg"
+                  frame={inspectedUser.avatarFrame}
+                  status={presence[inspectedUser.id] || 'offline'}
+                  showStatus
+                  ringColor="border-[#181B23]"
+                />
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span
+                  className={`font-[var(--font-display)] text-xl font-bold truncate ${getNameColorClass(inspectedUser.nameColor)}`}
+                >
+                  {inspectedUser.displayName}
+                </span>
+                <FlareBadge plan={inspectedUser.plan} />
+              </div>
+              <div className="text-xs font-mono text-[#8B93A7]">
+                @{inspectedUser.username}#{inspectedUser.tag}
+                {inspectedUser.pronouns ? ` · ${inspectedUser.pronouns}` : ''}
+              </div>
+              {inspectedUser.customStatus && (
+                <div className="mt-3 pt-3 border-t border-white/[0.06] text-xs text-[#CBD2DF]">
+                  {inspectedUser.customStatus}
+                </div>
+              )}
+              {inspectedUser.bio && (
+                <div className="mt-3 pt-3 border-t border-white/[0.06] space-y-1">
+                  <div className="text-[11px] font-semibold text-[#8B93A7]">About me</div>
+                  <p className="text-xs leading-relaxed text-[#CBD2DF]">{inspectedUser.bio}</p>
+                </div>
+              )}
+              {inspectedUser.id !== me.id && (
+                <div className="grid grid-cols-2 gap-2 mt-4 pt-3 border-t border-white/[0.06]">
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenDm(inspectedUser.id)}
+                    className="h-9 rounded-lg bg-[#EF5338] hover:bg-[#DC482E] text-xs font-semibold text-white flex items-center justify-center gap-1.5"
+                  >
+                    <MessageSquare className="w-3.5 h-3.5" />
+                    <span>Message</span>
+                  </button>
+                  {!acceptedFriends.some((f) => f.id === inspectedUser.id) && (
+                    <button
+                      type="button"
+                      onClick={() => void handleQuickAddFriend(inspectedUser)}
+                      className="h-9 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-xs font-semibold text-white flex items-center justify-center gap-1.5"
+                    >
+                      <UserPlus className="w-3.5 h-3.5" />
+                      <span>Add friend</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modals */}
+      {showProfileModal && (
+        <ProfileSetupModal
+          me={me}
+          presetAvatars={initialData.presets.avatars}
+          presetBanners={initialData.presets.banners}
+          isOnboarding={!me.profileCompleted}
+          onSaved={(updatedMe, updatedUser) => {
+            setMe(updatedMe);
+            setUsers((prev) => ({ ...prev, [updatedUser.id]: updatedUser }));
+            setShowProfileModal(false);
+          }}
+          onClose={me.profileCompleted ? () => setShowProfileModal(false) : undefined}
+          onLogout={onLogout}
+        />
+      )}
+
+      {serverModal && (
+        <CreateOrJoinServerModal
+          initialTab={serverModal}
+          officialServer={officialServer}
+          joinedServerIds={servers.map((s) => s.id)}
+          onClose={() => setServerModal(null)}
+          onServerCreated={(srv) => {
+            setServers((prev) => [...prev, srv]);
+            selectServer(srv);
+          }}
+          onServerJoined={(srv, extraUsers) => {
+            setUsers((prev) => ({ ...prev, ...extraUsers }));
+            setServers((prev) =>
+              prev.some((s) => s.id === srv.id) ? prev.map((s) => (s.id === srv.id ? srv : s)) : [...prev, srv],
+            );
+            setOfficialServer((cur) =>
+              cur && cur.id === srv.id
+                ? {
+                    ...cur,
+                    name: srv.name,
+                    description: srv.description,
+                    iconUrl: srv.iconUrl || cur.iconUrl,
+                    accentColor: srv.accentColor,
+                    inviteCode: srv.inviteCode,
+                    memberCount: srv.members.length,
+                  }
+                : cur,
+            );
+            selectServer(srv);
+          }}
+          onOpenServer={(serverId) => {
+            const target = servers.find((s) => s.id === serverId);
+            if (target) selectServer(target);
+          }}
+        />
+      )}
+
+      {showInviteModal && activeServer && (
+        <InviteModal
+          server={activeServer}
+          friends={acceptedFriends}
+          onClose={() => setShowInviteModal(false)}
+          onServerUpdated={(updated) =>
+            setServers((prev) => prev.map((s) => (s.id === updated.id ? updated : s)))
+          }
+          onInviteFriend={handleInviteFriend}
+        />
+      )}
+
+      {createChannelType && activeServer && (
+        <CreateChannelModal
+          server={activeServer}
+          defaultType={createChannelType}
+          onClose={() => setCreateChannelType(null)}
+          onChannelCreated={(updated, channelId) => {
+            setServers((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+            const created = updated.channels.find((c) => c.id === channelId);
+            if (created?.type === 'text') setActiveChannelId(channelId);
+          }}
+        />
+      )}
+
+      {showServerSettings && activeServer && (
+        <ServerSettingsView
+          server={activeServer}
+          me={me}
+          users={users}
+          onClose={() => setShowServerSettings(false)}
+          onServerUpdated={(updated) =>
+            setServers((prev) => prev.map((s) => (s.id === updated.id ? updated : s)))
+          }
+          onServerDeleted={(serverId) => {
+            setServers((prev) => prev.filter((s) => s.id !== serverId));
+            setActiveServerId('home');
+          }}
+          onUserUpdated={(updatedMe, updatedUser) => {
+            setMe(updatedMe);
+            setUsers((prev) => ({ ...prev, [updatedUser.id]: updatedUser }));
+          }}
+          onOpenFlare={() => {
+            setActiveServerId('home');
+            setActiveDmId(null);
+            setHomeTab('flare');
+          }}
+        />
+      )}
+    </div>
+  );
+}

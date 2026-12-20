@@ -1,0 +1,420 @@
+export type UserStatus = 'online' | 'idle' | 'dnd' | 'invisible';
+export type PresenceStatus = UserStatus | 'offline';
+export type FlarePlan = 'free' | 'flare_basic' | 'flare';
+
+export interface PublicUser {
+  id: string;
+  username: string;
+  tag: string;
+  displayName: string;
+  avatarUrl: string;
+  avatarFrame: string;
+  nameColor: string;
+  bannerColor: string;
+  bannerGradient: string;
+  bio: string;
+  pronouns: string;
+  customStatus: string;
+  status: UserStatus;
+  plan: FlarePlan;
+  availableBoosts: number;
+  boostedServerIds: string[];
+  profileCompleted: boolean;
+  createdAt: string;
+}
+
+export interface AuthUser extends PublicUser {
+  email: string;
+}
+
+export interface ServerRolePermissions {
+  administrator: boolean;
+  manageChannels: boolean;
+  manageMessages: boolean;
+  manageInvites: boolean;
+  kickMembers: boolean;
+  banMembers: boolean;
+}
+
+export interface ServerRole {
+  id: string;
+  name: string;
+  color: string;
+  hoist: boolean;
+  permissions: ServerRolePermissions;
+  createdAt: string;
+}
+
+export interface ServerBan {
+  userId: string;
+  reason: string;
+  bannedBy: string;
+  createdAt: string;
+}
+
+export interface ServerEmoji {
+  id: string;
+  name: string;
+  url: string;
+  uploadedBy: string;
+  createdAt: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  actorId: string;
+  action: string;
+  detail: string;
+  createdAt: string;
+}
+
+export interface ServerInvite {
+  code: string;
+  serverId: string;
+  createdBy: string;
+  uses: number;
+  createdAt: string;
+}
+
+export interface ServerMember {
+  userId: string;
+  role: 'owner' | 'admin' | 'member';
+  roleIds?: string[];
+  joinedAt: string;
+  nickname?: string;
+}
+
+export interface Channel {
+  id: string;
+  serverId: string;
+  name: string;
+  type: 'text' | 'voice';
+  category: string;
+  topic: string;
+  slowmodeSec?: number;
+  createdAt: string;
+}
+
+export interface Server {
+  id: string;
+  name: string;
+  description: string;
+  iconUrl: string;
+  accentColor: string;
+  bannerColor?: string;
+  verificationLevel?: 'none' | 'low' | 'medium' | 'high';
+  explicitFilter?: 'disabled' | 'members_without_roles' | 'all_members';
+  defaultNotifications?: 'all' | 'mentions';
+  systemChannelId?: string;
+  defaultSlowmodeSec?: number;
+  ownerId: string;
+  inviteCode: string;
+  boosts: number;
+  boostedBy: string[];
+  roles?: ServerRole[];
+  bans?: ServerBan[];
+  customEmojis?: ServerEmoji[];
+  auditLog?: AuditLogEntry[];
+  members: ServerMember[];
+  channels: Channel[];
+  createdAt: string;
+}
+
+export interface MessageReaction {
+  emoji: string;
+  userIds: string[];
+}
+
+export interface MessageAttachment {
+  url: string;
+  name: string;
+  type: string;
+}
+
+export interface Message {
+  id: string;
+  scopeType: 'channel' | 'dm';
+  targetId: string;
+  authorId: string;
+  content: string;
+  replyToId?: string;
+  attachment?: MessageAttachment;
+  reactions: MessageReaction[];
+  pinned?: boolean;
+  editedAt?: string;
+  createdAt: string;
+}
+
+export interface Friendship {
+  id: string;
+  requesterId: string;
+  recipientId: string;
+  status: 'pending' | 'accepted' | 'blocked';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DMThread {
+  id: string;
+  participantIds: [string, string];
+  createdAt: string;
+  lastMessageAt: string;
+}
+
+export interface VoiceParticipant {
+  userId: string;
+  muted: boolean;
+  deafened: boolean;
+}
+
+export interface OfficialServerSummary {
+  id: string;
+  name: string;
+  description: string;
+  iconUrl: string;
+  accentColor: string;
+  inviteCode: string;
+  memberCount: number;
+}
+
+export interface BootstrapPayload {
+  token?: string;
+  me: AuthUser;
+  users: Record<string, PublicUser>;
+  servers: Server[];
+  friendships: Friendship[];
+  dmThreads: DMThread[];
+  presence: Record<string, PresenceStatus>;
+  voiceStates: Record<string, VoiceParticipant[]>;
+  presets: {
+    avatars: string[];
+    banners: string[];
+  };
+  smtpConfigured: boolean;
+  officialServer?: OfficialServerSummary | null;
+}
+
+export const STRIKE_LOGO_URL = '/assets/aistudio/Orange_S_Chat_App_Icon_6f8377dd.png';
+export const AUTH_HERO_IMAGE = '/src/assets/images/strike_auth_hero_1797762123182.jpg';
+
+export const STATUS_LABELS: Record<PresenceStatus, string> = {
+  online: 'Online',
+  idle: 'Idle',
+  dnd: 'Do Not Disturb',
+  invisible: 'Invisible',
+  offline: 'Offline',
+};
+
+export const STATUS_COLORS: Record<PresenceStatus, string> = {
+  online: 'bg-[#16A34A]',
+  idle: 'bg-[#D97706]',
+  dnd: 'bg-[#DC2626]',
+  invisible: 'bg-[#64748B]',
+  offline: 'bg-[#4B5563]',
+};
+
+export const QUICK_REACTIONS = ['👍', '🔥', '😂', '❤️', '🎯', '👀'];
+export const FLARE_EXTRA_REACTIONS = ['🚀', '👑', '💎', '🎮', '✨', '🏆'];
+
+export interface FrameOption {
+  id: string;
+  label: string;
+  minPlan: FlarePlan;
+  ringClass: string;
+}
+
+export const AVATAR_FRAMES: FrameOption[] = [
+  { id: 'none', label: 'None', minPlan: 'free', ringClass: '' },
+  {
+    id: 'ember',
+    label: 'Ember',
+    minPlan: 'flare_basic',
+    ringClass: 'ring-2 ring-[#EF5338] ring-offset-2 ring-offset-[#1C2029]',
+  },
+  {
+    id: 'solar',
+    label: 'Solar Halo',
+    minPlan: 'flare',
+    ringClass: 'p-[2.5px] bg-gradient-to-tr from-[#FF512F] via-[#F09819] to-[#FFD200]',
+  },
+  {
+    id: 'crimson',
+    label: 'Crimson Crest',
+    minPlan: 'flare',
+    ringClass: 'p-[2.5px] bg-gradient-to-tr from-[#DC2626] via-[#EF5338] to-[#FB923C]',
+  },
+  {
+    id: 'mint',
+    label: 'Mint Arc',
+    minPlan: 'flare_basic',
+    ringClass: 'p-[2px] bg-gradient-to-tr from-[#059669] to-[#34D399]',
+  },
+  {
+    id: 'obsidian',
+    label: 'Chrome',
+    minPlan: 'flare',
+    ringClass: 'p-[2.5px] bg-gradient-to-tr from-[#64748B] via-[#E2E8F0] to-[#334155]',
+  },
+];
+
+export interface NameColorOption {
+  id: string;
+  label: string;
+  minPlan: FlarePlan;
+  className: string;
+  swatch: string;
+}
+
+export const NAME_COLORS: NameColorOption[] = [
+  { id: 'default', label: 'Default', minPlan: 'free', className: 'text-white', swatch: '#E8ECF2' },
+  {
+    id: 'ember',
+    label: 'Ember',
+    minPlan: 'flare_basic',
+    className: 'text-[#FF7A59]',
+    swatch: '#FF7A59',
+  },
+  {
+    id: 'gold',
+    label: 'Solar Gold',
+    minPlan: 'flare',
+    className: 'bg-gradient-to-r from-[#F59E0B] via-[#FDE68A] to-[#F97316] bg-clip-text text-transparent',
+    swatch: '#F59E0B',
+  },
+  {
+    id: 'sunset',
+    label: 'Sunset',
+    minPlan: 'flare',
+    className: 'bg-gradient-to-r from-[#FF512F] to-[#F09819] bg-clip-text text-transparent',
+    swatch: '#FF512F',
+  },
+  {
+    id: 'mint',
+    label: 'Mint',
+    minPlan: 'flare_basic',
+    className: 'text-[#34D399]',
+    swatch: '#34D399',
+  },
+  {
+    id: 'ice',
+    label: 'Ice',
+    minPlan: 'flare',
+    className: 'bg-gradient-to-r from-[#93C5FD] to-[#E0F2FE] bg-clip-text text-transparent',
+    swatch: '#93C5FD',
+  },
+];
+
+export const BANNER_GRADIENTS: Array<{ id: string; label: string; value: string; minPlan: FlarePlan }> = [
+  { id: 'none', label: 'Solid color', value: 'none', minPlan: 'free' },
+  {
+    id: 'flame',
+    label: 'Strike Flame',
+    value: 'linear-gradient(135deg, #FF512F 0%, #F09819 100%)',
+    minPlan: 'flare_basic',
+  },
+  {
+    id: 'ember-dusk',
+    label: 'Ember Dusk',
+    value: 'linear-gradient(135deg, #1E293B 0%, #EF5338 100%)',
+    minPlan: 'flare_basic',
+  },
+  {
+    id: 'deep-steel',
+    label: 'Deep Steel',
+    value: 'linear-gradient(135deg, #0F2027 0%, #2C5364 100%)',
+    minPlan: 'flare',
+  },
+  {
+    id: 'plum-dusk',
+    label: 'Plum Dusk',
+    value: 'linear-gradient(135deg, #42275A 0%, #734B6D 100%)',
+    minPlan: 'flare',
+  },
+  {
+    id: 'emerald-mist',
+    label: 'Emerald Mist',
+    value: 'linear-gradient(135deg, #134E5E 0%, #71B280 100%)',
+    minPlan: 'flare',
+  },
+];
+
+export function hasPlanAccess(userPlan: FlarePlan, required: FlarePlan): boolean {
+  const rank: Record<FlarePlan, number> = { free: 0, flare_basic: 1, flare: 2 };
+  return (rank[userPlan] ?? 0) >= (rank[required] ?? 0);
+}
+
+export function getNameColorClass(nameColorId?: string): string {
+  return NAME_COLORS.find((c) => c.id === nameColorId)?.className || 'text-white';
+}
+
+export function getServerBoostLevel(boosts: number): { level: number; label: string; nextAt: number } {
+  if (boosts >= 6) return { level: 3, label: 'Level 3', nextAt: 6 };
+  if (boosts >= 3) return { level: 2, label: 'Level 2', nextAt: 6 };
+  if (boosts >= 1) return { level: 1, label: 'Level 1', nextAt: 3 };
+  return { level: 0, label: 'No tier', nextAt: 1 };
+}
+
+export const PLAN_LABELS: Record<FlarePlan, string> = {
+  free: 'Free',
+  flare_basic: 'Flare Basic',
+  flare: 'Flare',
+};
+
+export type PolicyPageId = 'contact' | 'pricing' | 'privacy' | 'terms';
+
+export const SUPPORT_EMAIL = 'tanishqsangwan970@gmail.com';
+
+export interface FlarePlanTier {
+  id: FlarePlan;
+  name: string;
+  tagline: string;
+  priceInr: string;
+  priceAmount: number;
+  billingNote: string;
+  perks: string[];
+}
+
+export const FLARE_PLAN_TIERS: FlarePlanTier[] = [
+  {
+    id: 'free',
+    name: 'Free',
+    tagline: 'Everything to get talking',
+    priceInr: '₹0',
+    priceAmount: 0,
+    billingNote: 'Free forever',
+    perks: [
+      'Unlimited servers, text & voice channels',
+      'Custom avatar & solid profile banner',
+      '3 MB image uploads',
+      '190-character About me bio',
+    ],
+  },
+  {
+    id: 'flare_basic',
+    name: 'Flare Basic',
+    tagline: 'For everyday regulars',
+    priceInr: '₹199',
+    priceAmount: 199,
+    billingNote: 'per month (INR)',
+    perks: [
+      'Flare Basic badge beside your name',
+      'Gradient profile banners & 2 avatar rings',
+      'Ember & Mint display name colors',
+      '6 MB image uploads',
+    ],
+  },
+  {
+    id: 'flare',
+    name: 'Flare',
+    tagline: 'For creators & server leaders',
+    priceInr: '₹499',
+    priceAmount: 499,
+    billingNote: 'per month (INR)',
+    perks: [
+      'All 5 avatar rings & 3 gradient name styles',
+      'Full gradient banner collection & 380-char bio',
+      '2 Server Boosts included to level up servers',
+      '10 MB uploads & extended chat reaction bar',
+    ],
+  },
+];
