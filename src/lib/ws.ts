@@ -8,14 +8,14 @@ export class StrikeSocket {
   private attempt = 0;
   private closedManually = false;
 
-  connect(token: string): void {
-    this.token = token;
+  connect(token?: string | null): void {
+    this.token = token || null;
     this.closedManually = false;
     this.open();
   }
 
   private open(): void {
-    if (!this.token || this.closedManually) return;
+    if (this.closedManually) return;
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
       return;
     }
@@ -25,7 +25,9 @@ export class StrikeSocket {
 
     ws.onopen = () => {
       this.attempt = 0;
-      ws.send(JSON.stringify({ type: 'auth', token: this.token }));
+      if (this.token) {
+        ws.send(JSON.stringify({ type: 'auth', token: this.token }));
+      }
     };
 
     ws.onmessage = (ev) => {
@@ -39,9 +41,9 @@ export class StrikeSocket {
       }
     };
 
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
       this.ws = null;
-      if (this.closedManually || !this.token) return;
+      if (this.closedManually || ev.code === 4001 || ev.code === 4003) return;
       const delay = Math.min(1000 * 2 ** this.attempt, 10000);
       this.attempt += 1;
       this.reconnectTimer = window.setTimeout(() => this.open(), delay);

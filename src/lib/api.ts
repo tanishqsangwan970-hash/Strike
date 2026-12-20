@@ -34,7 +34,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   if (sessionToken) {
     headers.Authorization = `Bearer ${sessionToken}`;
   }
-  const res = await fetch(path, { ...options, headers });
+  const res = await fetch(path, { ...options, credentials: 'same-origin', headers });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error(data.error || `Request failed (${res.status})`);

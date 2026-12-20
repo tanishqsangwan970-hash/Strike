@@ -36,11 +36,12 @@ import {
 dotenv.config();
 
 const PORT = Number(process.env.PORT || 3000);
-const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const OTP_TTL_MS = 5 * 60 * 1000; // 5 minutes
 const OTP_COOLDOWN_MS = 25 * 1000; // 25 seconds
 const MAX_OTP_ATTEMPTS = 5;
 const MAX_UPLOAD_BYTES = 3 * 1024 * 1024; // 3 MB
+const SESSION_COOKIE_NAME = 'strike_session';
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const USERNAME_RE = /^[a-z0-9_.]{2,24}$/;
@@ -54,13 +55,6 @@ interface OtpChallenge {
   expiresAt: number;
   attempts: number;
   lastSentAt: number;
-}
-
-interface SessionRecord {
-  tokenHash: string;
-  userId: string;
-  email: string;
-  createdAt: number;
 }
 
 interface AuthedRequest extends Request {
@@ -77,8 +71,9 @@ interface WsClient {
 }
 
 const db = loadDatabase();
+if (!db.sessions) db.sessions = {};
+const SESSION_SECRET = process.env.SESSION_SECRET || db.sessionSecret || crypto.randomBytes(32).toString('hex');
 const otpChallenges = new Map<string, OtpChallenge>();
-const sessions = new Map<string, SessionRecord>();
 const wsClients = new Set<WsClient>();
 
 // Clean up expired OTP challenges periodically
@@ -336,18 +331,110 @@ function buildUserBootstrap(user: UserRecord) {
   };
 }
 
-function getSessionFromToken(token: string | undefined): UserRecord | null {
-  if (!token || token.length < 20) return null;
+function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    const rawVal = part.slice(idx + 1).trim();
+    if (!key) continue;
+    try {
+      out[key] = decodeURIComponent(rawVal);
+    } catch {
+      out[key] = rawVal;
+    }
+  }
+  return out;
+}
+
+function isHttpsRequest(req: Request): boolean {
+  const forwarded = String(req.headers['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  return req.secure || forwarded === 'https';
+}
+
+function setSessionCookie(req: Request, res: Response, token: string): void {
+  const maxAgeSec = Math.floor(SESSION_TTL_MS / 1000);
+  const https = isHttpsRequest(req);
+  const attrs = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'HttpOnly',
+    'Path=/',
+    `Max-Age=${maxAgeSec}`,
+    https ? 'SameSite=None' : 'SameSite=Lax',
+  ];
+  if (https) attrs.push('Secure');
+  res.setHeader('Set-Cookie', attrs.join('; '));
+}
+
+function clearSessionCookie(req: Request, res: Response): void {
+  const https = isHttpsRequest(req);
+  const attrs = [
+    `${SESSION_COOKIE_NAME}=`,
+    'HttpOnly',
+    'Path=/',
+    'Max-Age=0',
+    https ? 'SameSite=None' : 'SameSite=Lax',
+  ];
+  if (https) attrs.push('Secure');
+  res.setHeader('Set-Cookie', attrs.join('; '));
+}
+
+function createPersistentSession(user: UserRecord): string {
+  const token = crypto.randomBytes(32).toString('base64url');
   const tokenHash = hashToken(token);
-  const session = sessions.get(tokenHash);
+  const now = Date.now();
+  if (!db.sessions) db.sessions = {};
+  db.sessions[tokenHash] = {
+    tokenHash,
+    userId: user.id,
+    email: user.email,
+    createdAt: now,
+    expiresAt: now + SESSION_TTL_MS,
+  };
+  saveDatabase(db);
+  return token;
+}
+
+function deletePersistentSession(token: string | undefined): void {
+  if (!token || !db.sessions) return;
+  const tokenHash = hashToken(token);
+  if (db.sessions[tokenHash]) {
+    delete db.sessions[tokenHash];
+    saveDatabase(db);
+  }
+}
+
+function getSessionFromToken(token: string | undefined): UserRecord | null {
+  if (!token || token.length < 20 || !db.sessions) return null;
+  const tokenHash = hashToken(token);
+  const session = db.sessions[tokenHash];
   if (!session) return null;
+  if (session.expiresAt < Date.now()) {
+    delete db.sessions[tokenHash];
+    saveDatabase(db);
+    return null;
+  }
   const user = db.users[session.userId];
   return user || null;
 }
 
-function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
+function extractTokenFromRequest(req: Request): string {
   const header = req.headers.authorization || '';
-  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+  if (header.startsWith('Bearer ')) {
+    const bearer = header.slice(7).trim();
+    if (bearer) return bearer;
+  }
+  const cookies = parseCookies(req.headers.cookie);
+  return cookies[SESSION_COOKIE_NAME] || '';
+}
+
+function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
+  const token = extractTokenFromRequest(req);
   const user = getSessionFromToken(token);
   if (!user) {
     res.status(401).json({ error: 'Authentication required. Please sign in again.' });
@@ -433,6 +520,7 @@ function createOrFetchUserByEmail(email: string): UserRecord {
 
 const app = express();
 app.disable('x-powered-by');
+app.set('trust proxy', 1);
 app.use((_req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
@@ -583,13 +671,8 @@ app.post('/api/auth/verify-otp', (req, res) => {
 
   otpChallenges.delete(email);
   const user = createOrFetchUserByEmail(email);
-  const token = crypto.randomBytes(32).toString('base64url');
-  sessions.set(hashToken(token), {
-    tokenHash: hashToken(token),
-    userId: user.id,
-    email: user.email,
-    createdAt: Date.now(),
-  });
+  const token = createPersistentSession(user);
+  setSessionCookie(req, res, token);
 
   res.json({
     token,
@@ -598,9 +681,8 @@ app.post('/api/auth/verify-otp', (req, res) => {
 });
 
 app.post('/api/auth/logout', requireAuth, (req: AuthedRequest, res) => {
-  if (req.sessionToken) {
-    sessions.delete(hashToken(req.sessionToken));
-  }
+  deletePersistentSession(req.sessionToken);
+  clearSessionCookie(req, res);
   res.json({ ok: true });
 });
 
@@ -1964,13 +2046,42 @@ app.get('/api/users/directory', requireAuth, (req: AuthedRequest, res) => {
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server, path: '/ws' });
 
-wss.on('connection', (socket) => {
+wss.on('connection', (socket, req) => {
   let clientRef: WsClient | null = null;
+  const attachUser = (user: UserRecord) => {
+    if (clientRef) {
+      sendJson(socket, {
+        type: 'auth:ok',
+        presence: getUserPresenceMap(),
+        voiceStates: getVoiceStateSnapshot(),
+      });
+      return;
+    }
+    clientRef = { socket, userId: user.id, muted: false, deafened: false };
+    wsClients.add(clientRef);
+    sendJson(socket, {
+      type: 'auth:ok',
+      presence: getUserPresenceMap(),
+      voiceStates: getVoiceStateSnapshot(),
+    });
+    if (user.status !== 'invisible') {
+      broadcastToAll({ type: 'presence:update', userId: user.id, status: user.status });
+    }
+  };
+
+  // Authenticate automatically from HttpOnly session cookie when available
+  const cookieToken = parseCookies(req.headers.cookie)[SESSION_COOKIE_NAME];
+  const cookieUser = getSessionFromToken(cookieToken);
   const authTimeout = setTimeout(() => {
     if (!clientRef) {
       socket.close(4001, 'Auth timeout');
     }
   }, 8000);
+
+  if (cookieUser) {
+    clearTimeout(authTimeout);
+    attachUser(cookieUser);
+  }
 
   socket.on('message', (raw) => {
     let data: Record<string, unknown>;
@@ -1981,6 +2092,14 @@ wss.on('connection', (socket) => {
     }
 
     if (data.type === 'auth') {
+      if (clientRef) {
+        sendJson(socket, {
+          type: 'auth:ok',
+          presence: getUserPresenceMap(),
+          voiceStates: getVoiceStateSnapshot(),
+        });
+        return;
+      }
       const user = getSessionFromToken(typeof data.token === 'string' ? data.token : undefined);
       if (!user) {
         sendJson(socket, { type: 'auth:error', error: 'Invalid session' });
@@ -1988,16 +2107,7 @@ wss.on('connection', (socket) => {
         return;
       }
       clearTimeout(authTimeout);
-      clientRef = { socket, userId: user.id, muted: false, deafened: false };
-      wsClients.add(clientRef);
-      sendJson(socket, {
-        type: 'auth:ok',
-        presence: getUserPresenceMap(),
-        voiceStates: getVoiceStateSnapshot(),
-      });
-      if (user.status !== 'invisible') {
-        broadcastToAll({ type: 'presence:update', userId: user.id, status: user.status });
-      }
+      attachUser(user);
       return;
     }
 

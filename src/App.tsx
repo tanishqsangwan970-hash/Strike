@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AuthView } from './components/AuthView';
+import { StrikeMark } from './components/Avatar';
 import { PolicyPages } from './components/PolicyPages';
 import { StrikeApp } from './components/StrikeApp';
 import { api, setAuthToken } from './lib/api';
@@ -23,6 +24,7 @@ function readPolicyPageFromLocation(): PolicyPageId | null {
 
 export default function App() {
   const [sessionData, setSessionData] = useState<BootstrapPayload | null>(null);
+  const [checkingSession, setCheckingSession] = useState(true);
   const [activePolicy, setActivePolicy] = useState<PolicyPageId | null>(() =>
     readPolicyPageFromLocation(),
   );
@@ -31,6 +33,28 @@ export default function App() {
     const code = params.get('invite');
     return code ? code.trim().toUpperCase() : undefined;
   });
+
+  // Automatically restore signed-in session from HttpOnly cookie on app open
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .bootstrap()
+      .then((payload) => {
+        if (cancelled) return;
+        strikeSocket.connect();
+        setSessionData(payload);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setSessionData(null);
+      })
+      .finally(() => {
+        if (!cancelled) setCheckingSession(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     const handlePop = () => setActivePolicy(readPolicyPageFromLocation());
@@ -82,6 +106,15 @@ export default function App() {
         onSelectPage={openPolicy}
         onBack={closePolicy}
       />
+    );
+  }
+
+  if (checkingSession) {
+    return (
+      <div className="h-screen w-screen bg-[#111318] flex flex-col items-center justify-center gap-3 text-[#8B93A7]">
+        <StrikeMark className="w-10 h-10" />
+        <span className="text-xs font-medium tracking-wide">Opening Strike…</span>
+      </div>
     );
   }
 

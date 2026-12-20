@@ -161,6 +161,14 @@ export interface InviteRecord {
   createdAt: string;
 }
 
+export interface PersistedSessionRecord {
+  tokenHash: string;
+  userId: string;
+  email: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
 export interface StrikeDatabase {
   users: Record<string, UserRecord>;
   servers: Record<string, ServerRecord>;
@@ -168,6 +176,8 @@ export interface StrikeDatabase {
   friendships: Record<string, FriendshipRecord>;
   dmThreads: Record<string, DMThreadRecord>;
   invites: Record<string, InviteRecord>;
+  sessions?: Record<string, PersistedSessionRecord>;
+  sessionSecret?: string;
 }
 
 export const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -336,6 +346,8 @@ function createSeedDb(): StrikeDatabase {
     friendships: {},
     dmThreads: {},
     invites: {},
+    sessions: {},
+    sessionSecret: crypto.randomBytes(32).toString('hex'),
   };
   ensureOfficialServer(db);
   return db;
@@ -362,8 +374,20 @@ export function loadDatabase(): StrikeDatabase {
       parsed.friendships = parsed.friendships || {};
       parsed.dmThreads = parsed.dmThreads || {};
       parsed.invites = parsed.invites || {};
+      parsed.sessions = parsed.sessions || {};
 
       let cleaned = false;
+      if (!parsed.sessionSecret || typeof parsed.sessionSecret !== 'string') {
+        parsed.sessionSecret = crypto.randomBytes(32).toString('hex');
+        cleaned = true;
+      }
+      const nowMs = Date.now();
+      for (const [key, sess] of Object.entries(parsed.sessions)) {
+        if (!sess || sess.expiresAt < nowMs || !parsed.users[sess.userId]) {
+          delete parsed.sessions[key];
+          cleaned = true;
+        }
+      }
       // Remove legacy Strike Hub server, its channels' messages, and invites
       if (parsed.servers[LEGACY_STRIKE_HUB_ID]) {
         delete parsed.servers[LEGACY_STRIKE_HUB_ID];

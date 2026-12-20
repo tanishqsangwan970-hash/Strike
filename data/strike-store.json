@@ -1,0 +1,169 @@
+{
+  "users": {
+    "9aac8126-08ea-463e-b2eb-192f919e44f7": {
+      "id": "9aac8126-08ea-463e-b2eb-192f919e44f7",
+      "email": "tanishqsangwan970@gmail.com",
+      "username": "strike18",
+      "tag": "7607",
+      "displayName": "GamerStrike",
+      "avatarUrl": "/src/assets/images/avatar_preset_astronaut_1797762123929.jpg",
+      "bannerColor": "#EF5338",
+      "bio": "",
+      "pronouns": "",
+      "customStatus": "Roblox devloper",
+      "status": "online",
+      "profileCompleted": true,
+      "createdAt": "2026-12-20T10:26:49.513Z",
+      "plan": "free",
+      "avatarFrame": "none",
+      "nameColor": "default",
+      "bannerGradient": "none",
+      "availableBoosts": 0,
+      "boostedServerIds": []
+    }
+  },
+  "servers": {
+    "d6d49e48-63da-4038-b9b3-085c981b33ce": {
+      "id": "d6d49e48-63da-4038-b9b3-085c981b33ce",
+      "name": "Strike official",
+      "description": "Its an official server for this app.",
+      "iconUrl": "/api/uploads/d0a2b7d1-b6a4-4309-ae33-b49f339183b8.png",
+      "accentColor": "#EF5338",
+      "bannerColor": "#1E222B",
+      "verificationLevel": "low",
+      "explicitFilter": "members_without_roles",
+      "defaultNotifications": "mentions",
+      "systemChannelId": "ea1f4490-7c20-4fb4-9a65-ca19671b509a",
+      "defaultSlowmodeSec": 0,
+      "ownerId": "9aac8126-08ea-463e-b2eb-192f919e44f7",
+      "inviteCode": "62JA5T",
+      "boosts": 0,
+      "boostedBy": [],
+      "roles": [
+        {
+          "id": "8d95f904-6513-4617-8ccd-05e150413ac7",
+          "name": "Owner",
+          "color": "#EF5338",
+          "hoist": true,
+          "permissions": {
+            "administrator": true,
+            "manageChannels": true,
+            "manageMessages": true,
+            "manageInvites": true,
+            "kickMembers": true,
+            "banMembers": true
+          },
+          "createdAt": "2026-12-20T10:45:30.960Z"
+        }
+      ],
+      "bans": [],
+      "customEmojis": [],
+      "auditLog": [
+        {
+          "id": "ae8d4e62-de1d-4f2a-b5fc-548b11791d98",
+          "actorId": "9aac8126-08ea-463e-b2eb-192f919e44f7",
+          "action": "Role updated",
+          "detail": "Updated role \"Owner\"",
+          "createdAt": "2026-12-20T10:45:38.748Z"
+        },
+        {
+          "id": "7ad114e0-6549-405b-bf41-959eeae2e471",
+          "actorId": "9aac8126-08ea-463e-b2eb-192f919e44f7",
+          "action": "Role updated",
+          "detail": "Updated role \"Owner\"",
+          "createdAt": "2026-12-20T10:45:37.585Z"
+        },
+        {
+          "id": "9598b46a-33d1-400a-9a7b-c0ca481c1cc2",
+          "actorId": "9aac8126-08ea-463e-b2eb-192f919e44f7",
+          "action": "Role updated",
+          "detail": "Updated role \"Owner\"",
+          "createdAt": "2026-12-20T10:45:37.214Z"
+        },
+        {
+          "id": "82d5a4dd-e9ab-4d83-a744-baffd336c214",
+          "actorId": "9aac8126-08ea-463e-b2eb-192f919e44f7",
+          "action": "Role updated",
+          "detail": "Updated role \"Owner\"",
+          "createdAt": "2026-12-20T10:45:36.434Z"
+        },
+        {
+          "id": "af532e82-a2db-47dc-a06d-06cb2d096c58",
+          "actorId": "9aac8126-08ea-463e-b2eb-192f919e44f7",
+          "action": "Role updated",
+          "detail": "Updated role \"Owner\"",
+          "createdAt": "2026-12-20T10:45:35.158Z"
+        },
+        {
+          "id": "53ab6aa1-691e-4df2-a002-e35bcea4b293",
+          "actorId": "9aac8126-08ea-463e-b2eb-192f919e44f7",
+          "action": "Role updated",
+          "detail": "Updated role \"Owner\"",
+          "createdAt": "2026-12-20T10:45:34.515Z"
+        },
+        {
+          "id": "50f95ecd-2e86-4cec-b628-c34f03e8b8c9",
+          "actorId": "9aac8126-08ea-463e-b2eb-192f919e44f7",
+          "action": "Role created",
+          "detail": "Created role \"Owner\"",
+          "createdAt": "2026-12-20T10:45:30.960Z"
+        }
+      ],
+      "members": [
+        {
+          "userId": "9aac8126-08ea-463e-b2eb-192f919e44f7",
+          "role": "owner",
+          "roleIds": [],
+          "joinedAt": "2026-12-20T10:45:18.087Z"
+        }
+      ],
+      "channels": [
+        {
+          "id": "5b22662e-0351-43c2-a96e-b2eea984e0c8",
+          "serverId": "d6d49e48-63da-4038-b9b3-085c981b33ce",
+          "name": "announcements",
+          "type": "text",
+          "category": "Information",
+          "topic": "Updates and important notes for members.",
+          "createdAt": "2026-12-20T10:45:18.087Z"
+        },
+        {
+          "id": "ea1f4490-7c20-4fb4-9a65-ca19671b509a",
+          "serverId": "d6d49e48-63da-4038-b9b3-085c981b33ce",
+          "name": "general",
+          "type": "text",
+          "category": "Text Channels",
+          "topic": "Welcome to Strike official.",
+          "createdAt": "2026-12-20T10:45:18.087Z"
+        },
+        {
+          "id": "50a801b2-3982-4d8a-afc1-23be591df2a0",
+          "serverId": "d6d49e48-63da-4038-b9b3-085c981b33ce",
+          "name": "General Voice",
+          "type": "voice",
+          "category": "Voice Channels",
+          "topic": "Voice hangout room.",
+          "createdAt": "2026-12-20T10:45:18.087Z"
+        }
+      ],
+      "createdAt": "2026-12-20T10:45:18.087Z"
+    }
+  },
+  "messages": {
+    "channel:ea1f4490-7c20-4fb4-9a65-ca19671b509a": [],
+    "channel:5b22662e-0351-43c2-a96e-b2eea984e0c8": []
+  },
+  "friendships": {},
+  "dmThreads": {},
+  "invites": {
+    "62JA5T": {
+      "code": "62JA5T",
+      "serverId": "d6d49e48-63da-4038-b9b3-085c981b33ce",
+      "createdBy": "9aac8126-08ea-463e-b2eb-192f919e44f7",
+      "uses": 0,
+      "createdAt": "2026-12-20T10:45:18.087Z"
+    }
+  },
+  "sessions": {},
+  "sessionSecret": "cfdb5579585695c9c840e44a9b4b29fd7089b39d374152af5febe53770c93910"
+}
