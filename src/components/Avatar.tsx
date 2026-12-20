@@ -17,6 +17,7 @@ interface AvatarProps {
   status?: PresenceStatus;
   showStatus?: boolean;
   frame?: string;
+  decoration?: string;
   ringColor?: string;
   className?: string;
 }
@@ -43,6 +44,7 @@ export function Avatar({
   status,
   showStatus = false,
   frame = 'none',
+  decoration = 'none',
   ringColor = 'border-[#181B23]',
   className = '',
 }: AvatarProps) {
@@ -51,6 +53,8 @@ export function Avatar({
   const hasImage = Boolean(src) && !failed;
   const frameSpec = AVATAR_FRAMES.find((f) => f.id === frame);
   const hasFrame = frame !== 'none' && frameSpec && frameSpec.ringClass;
+  const hasDeco = Boolean(decoration && decoration !== 'none');
+  const isLarge = size === 'lg' || size === 'xl';
 
   const inner = (
     <div
@@ -72,16 +76,74 @@ export function Avatar({
 
   return (
     <div className={`relative inline-flex shrink-0 ${className}`}>
-      {hasFrame ? (
-        <div className={`rounded-full ${frameSpec.ringClass}`}>{inner}</div>
-      ) : (
-        inner
+      {hasDeco && decoration === 'orbit' && (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute -inset-[3px] rounded-full strike-deco-orbit"
+        />
       )}
+      {hasDeco && decoration === 'prism' && (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute -inset-[3px] rounded-full strike-deco-prism"
+        />
+      )}
+      {hasDeco && decoration === 'flame' && (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute -inset-[3px] rounded-full strike-deco-flame"
+        />
+      )}
+      {hasDeco && decoration === 'cyber' && (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute -inset-[4px] rounded-full strike-deco-cyber"
+        />
+      )}
+      {hasDeco && decoration === 'glow' && (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute -inset-[2px] rounded-full strike-deco-glow"
+        />
+      )}
+      {hasDeco && decoration === 'sparkles' && (
+        <>
+          <span
+            aria-hidden="true"
+            className={`pointer-events-none absolute rounded-full bg-[#FDE047] strike-deco-sparkle-dot ${
+              isLarge ? 'w-2 h-2 -top-1 left-2' : 'w-1.5 h-1.5 -top-0.5 left-0'
+            }`}
+            style={{ boxShadow: '0 0 8px #FDE047' }}
+          />
+          <span
+            aria-hidden="true"
+            className={`pointer-events-none absolute rounded-full bg-[#FEF08A] strike-deco-sparkle-dot ${
+              isLarge ? 'w-1.5 h-1.5 top-2 -right-1' : 'w-1 h-1 top-0 -right-0.5'
+            }`}
+            style={{ animationDelay: '0.6s', boxShadow: '0 0 8px #FEF08A' }}
+          />
+          <span
+            aria-hidden="true"
+            className={`pointer-events-none absolute rounded-full bg-[#FACC15] strike-deco-sparkle-dot ${
+              isLarge ? 'w-2 h-2 -bottom-0.5 -left-1' : 'w-1 h-1 -bottom-0.5 left-0.5'
+            }`}
+            style={{ animationDelay: '1.1s', boxShadow: '0 0 8px #FACC15' }}
+          />
+        </>
+      )}
+
+      <div className="relative z-[1]">
+        {hasFrame ? (
+          <div className={`rounded-full ${frameSpec.ringClass}`}>{inner}</div>
+        ) : (
+          inner
+        )}
+      </div>
       {showStatus && status && (
         <span
           title={STATUS_LABELS[status]}
           aria-label={STATUS_LABELS[status]}
-          className={`absolute rounded-full ${spec.dot} ${ringColor} ${STATUS_COLORS[status]}`}
+          className={`absolute z-[2] rounded-full ${spec.dot} ${ringColor} ${STATUS_COLORS[status]}`}
         />
       )}
     </div>

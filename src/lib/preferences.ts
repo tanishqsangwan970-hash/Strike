@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 
 export type StrikeTheme = 'dark' | 'midnight' | 'amoled' | 'ash';
+export type ChatBackground = 'default' | 'ember' | 'nebula' | 'emerald' | 'grid' | 'ocean';
 export type MessageDisplayMode = 'cozy' | 'compact';
 export type MessageFontSize = 'small' | 'default' | 'large';
 export type TimeFormatMode = '12h' | '24h';
@@ -8,6 +9,7 @@ export type TimeFormatMode = '12h' | '24h';
 export interface UserPreferences {
   // Appearance
   theme: StrikeTheme;
+  chatBackground: ChatBackground;
   messageDisplay: MessageDisplayMode;
   fontSize: MessageFontSize;
   showAvatarsInCompact: boolean;
@@ -55,6 +57,7 @@ export interface UserPreferences {
 
 export const DEFAULT_PREFERENCES: UserPreferences = {
   theme: 'dark',
+  chatBackground: 'default',
   messageDisplay: 'cozy',
   fontSize: 'default',
   showAvatarsInCompact: false,
@@ -136,21 +139,25 @@ export function saveUserPreferences(prefs: UserPreferences): void {
   }
 }
 
-export function applyPreferencesToDocument(prefs: UserPreferences): void {
+export function applyPreferencesToDocument(
+  prefs: UserPreferences,
+  canCustomizeTheme = false,
+): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
-  root.dataset.strikeTheme = prefs.theme;
+  root.dataset.strikeTheme = canCustomizeTheme ? prefs.theme : 'dark';
+  root.dataset.strikeBg = canCustomizeTheme ? prefs.chatBackground || 'default' : 'default';
   root.classList.toggle('strike-reduce-motion', prefs.reducedMotion);
   root.style.filter = prefs.saturation === 100 ? '' : `saturate(${prefs.saturation}%)`;
 }
 
-export function useUserPreferences() {
+export function useUserPreferences(canCustomizeTheme = false) {
   const [prefs, setPrefs] = useState<UserPreferences>(() => loadUserPreferences());
 
   useEffect(() => {
-    applyPreferencesToDocument(prefs);
+    applyPreferencesToDocument(prefs, canCustomizeTheme);
     saveUserPreferences(prefs);
-  }, [prefs]);
+  }, [prefs, canCustomizeTheme]);
 
   const updatePrefs = useCallback((patch: Partial<UserPreferences>) => {
     setPrefs((prev) => ({ ...prev, ...patch }));

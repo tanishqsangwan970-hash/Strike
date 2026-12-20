@@ -43,7 +43,10 @@
       "availableBoosts": 0,
       "boostedServerIds": [],
       "profileCompleted": false,
-      "createdAt": "2026-12-20T14:15:47.943Z"
+      "createdAt": "2026-12-20T14:15:47.943Z",
+      "sparks": 0,
+      "ownedItemIds": [],
+      "profileBadge": ""
     }
   },
   "servers": {
@@ -188,7 +191,15 @@
       "createdAt": "2026-12-20T10:45:18.087Z"
     }
   },
-  "sessions": {},
+  "sessions": {
+    "4c997526e96f0d7e215c36253d66dec2659fe92c6c9e11063e21e5cdcfb79e94": {
+      "tokenHash": "4c997526e96f0d7e215c36253d66dec2659fe92c6c9e11063e21e5cdcfb79e94",
+      "userId": "9aac8126-08ea-463e-b2eb-192f919e44f7",
+      "email": "tanishqsangwan970@gmail.com",
+      "createdAt": 1797780278106,
+      "expiresAt": 1805556278106
+    }
+  },
   "sessionSecret": "cfdb5579585695c9c840e44a9b4b29fd7089b39d374152af5febe53770c93910",
   "shopItems": {
     "shop-frame-ember": {
@@ -314,5 +325,8 @@
   },
   "quests": {},
   "questProgress": {},
-  "giveaways": {}
+  "giveaways": {},
+  "webhooks": {},
+  "bots": {},
+  "events": {}
 }

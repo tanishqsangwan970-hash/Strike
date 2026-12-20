@@ -107,6 +107,8 @@ export const api = {
     username?: string;
     avatarUrl?: string;
     avatarFrame?: string;
+    avatarDecoration?: string;
+    profileEffect?: string;
     nameColor?: string;
     bannerColor?: string;
     bannerGradient?: string;
@@ -581,6 +583,22 @@ export const api = {
     return request<{ ok: boolean }>(`/api/servers/${serverId}/events/${eventId}`, {
       method: 'DELETE',
     });
+  },
+
+  // Media picker (GIFs & Memes)
+  getGifs(query = '') {
+    const qs = query.trim() ? `?q=${encodeURIComponent(query.trim())}` : '';
+    return request<{
+      items: Array<{ id: string; title: string; url: string; previewUrl: string; source: string }>;
+    }>(`/api/media/gifs${qs}`);
+  },
+
+  getMemes(query = '', mode: 'fresh' | 'templates' = 'fresh') {
+    const params = new URLSearchParams({ mode });
+    if (query.trim()) params.set('q', query.trim());
+    return request<{
+      items: Array<{ id: string; title: string; url: string; previewUrl: string; source: string }>;
+    }>(`/api/media/memes?${params.toString()}`);
   },
 };
 

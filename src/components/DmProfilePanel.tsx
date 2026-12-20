@@ -11,6 +11,7 @@ import {
   STATUS_LABELS,
 } from '../types';
 import { Avatar, FlareBadge } from './Avatar';
+import { ProfileEffectOverlay } from './ProfileEffectOverlay';
 
 interface DmProfilePanelProps {
   peer: PublicUser;
@@ -64,17 +65,18 @@ export function DmProfilePanel({
     <aside className="fixed xl:static inset-y-0 right-0 z-40 w-[min(320px,88vw)] xl:w-[300px] bg-[#161920] border-l border-white/[0.06] flex flex-col overflow-y-auto strike-scroll shrink-0 shadow-2xl xl:shadow-none">
       {/* Banner */}
       <div
-        className="h-24 w-full shrink-0 relative"
+        className="h-24 w-full shrink-0 relative overflow-hidden"
         style={
           grad ? { backgroundImage: grad } : { backgroundColor: peer.bannerColor || '#1E222B' }
         }
       >
+        <ProfileEffectOverlay effect={peer.profileEffect} />
         {onCloseMobile && (
           <button
             type="button"
             onClick={onCloseMobile}
             aria-label="Close profile panel"
-            className="xl:hidden absolute top-2.5 right-2.5 w-7 h-7 rounded-full bg-black/50 text-white flex items-center justify-center hover:bg-black/70"
+            className="xl:hidden absolute top-2.5 right-2.5 z-10 w-7 h-7 rounded-full bg-black/50 text-white flex items-center justify-center hover:bg-black/70"
           >
             <X className="w-4 h-4" />
           </button>
@@ -83,12 +85,13 @@ export function DmProfilePanel({
 
       <div className="px-4 pb-5 flex flex-col flex-1">
         {/* Avatar */}
-        <div className="-mt-10 mb-3 flex items-end justify-between">
+        <div className="-mt-10 mb-3 flex items-end justify-between relative z-[2]">
           <Avatar
             src={peer.avatarUrl}
             name={peer.displayName}
             size="xl"
             frame={peer.avatarFrame}
+            decoration={peer.avatarDecoration}
             status={presence}
             showStatus
             ringColor="border-[#161920]"

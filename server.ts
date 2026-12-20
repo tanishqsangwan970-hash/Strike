@@ -55,7 +55,6 @@ const MAX_UPLOAD_BYTES = 3 * 1024 * 1024; // 3 MB
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const USERNAME_RE = /^[a-z0-9_.]{2,24}$/;
-const CHANNEL_RE = /^[a-z0-9-]{2,32}$/;
 const HEX_COLOR_RE = /^#[0-9A-Fa-f]{6}$/;
 
 interface OtpChallenge {
@@ -142,12 +141,18 @@ function isValidImageUrl(url: unknown): url is string {
 
 function sanitizeChannelName(input: string): string {
   return input
+    .replace(/[\u0000-\u001F\u007F]/g, '')
+    .replace(/\s+/g, ' ')
     .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9\s-]/g, '')
-    .replace(/\s+/g, '-')
-    .replace(/-+/g, '-')
-    .slice(0, 32);
+    .slice(0, 64);
+}
+
+function sanitizeCategoryName(input: string): string {
+  return input
+    .replace(/[\u0000-\u001F\u007F]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 48);
 }
 
 function isSmtpConfigured(): boolean {
@@ -823,6 +828,42 @@ app.patch('/api/profile', requireAuth, (req: AuthedRequest, res) => {
     }
   }
 
+  if (body.avatarDecoration !== undefined) {
+    const deco = String(body.avatarDecoration);
+    const flareBasicDecos = ['orbit', 'glow'];
+    const flareDecos = ['prism', 'flame', 'cyber', 'sparkles'];
+    if (deco === 'none' || flareBasicDecos.includes(deco) || flareDecos.includes(deco)) {
+      const unlocked = deco === 'none' || isOwnerUser(user);
+      if (!unlocked && flareDecos.includes(deco) && user.plan !== 'flare') {
+        res.status(403).json({ error: 'Upgrade to Flare to equip this animated avatar decoration.' });
+        return;
+      }
+      if (!unlocked && flareBasicDecos.includes(deco) && user.plan === 'free') {
+        res.status(403).json({ error: 'Activate Flare Basic or Flare to equip avatar decorations.' });
+        return;
+      }
+      user.avatarDecoration = deco;
+    }
+  }
+
+  if (body.profileEffect !== undefined) {
+    const fx = String(body.profileEffect);
+    const flareBasicFx = ['aurora', 'sparks', 'pulse'];
+    const flareFx = ['rain', 'sakura', 'confetti', 'cyber'];
+    if (fx === 'none' || flareBasicFx.includes(fx) || flareFx.includes(fx)) {
+      const unlocked = fx === 'none' || isOwnerUser(user);
+      if (!unlocked && flareFx.includes(fx) && user.plan !== 'flare') {
+        res.status(403).json({ error: 'Upgrade to Flare to equip this animated profile effect.' });
+        return;
+      }
+      if (!unlocked && flareBasicFx.includes(fx) && user.plan === 'free') {
+        res.status(403).json({ error: 'Activate Flare Basic or Flare to equip profile animations.' });
+        return;
+      }
+      user.profileEffect = fx;
+    }
+  }
+
   if (body.nameColor !== undefined) {
     const color = String(body.nameColor);
     if ((ALLOWED_NAME_COLORS as readonly string[]).includes(color)) {
@@ -970,12 +1011,20 @@ app.post('/api/flare/plan', requireAuth, (req: AuthedRequest, res) => {
     user.availableBoosts = 0;
     if (plan === 'free') {
       user.avatarFrame = 'none';
+      user.avatarDecoration = 'none';
+      user.profileEffect = 'none';
       user.nameColor = 'default';
       user.bannerGradient = 'none';
       user.bio = user.bio.slice(0, 190);
     } else {
       if (user.avatarFrame === 'solar' || user.avatarFrame === 'crimson' || user.avatarFrame === 'obsidian') {
         user.avatarFrame = 'ember';
+      }
+      if (['prism', 'flame', 'cyber', 'sparkles'].includes(user.avatarDecoration || '')) {
+        user.avatarDecoration = 'orbit';
+      }
+      if (['rain', 'sakura', 'confetti', 'cyber'].includes(user.profileEffect || '')) {
+        user.profileEffect = 'aurora';
       }
       if (user.nameColor === 'gold' || user.nameColor === 'sunset' || user.nameColor === 'ice') {
         user.nameColor = 'ember';
@@ -1637,20 +1686,15 @@ app.post('/api/servers/:serverId/channels', requireAuth, (req: AuthedRequest, re
     return;
   }
   const type = req.body?.type === 'voice' ? 'voice' : 'text';
-  const rawName = String(req.body?.name || '').trim();
-  const name = type === 'text' ? sanitizeChannelName(rawName) : rawName.slice(0, 32);
-  if (type === 'text' && !CHANNEL_RE.test(name)) {
-    res.status(400).json({ error: 'Text channel name must be 2–32 letters, numbers, or dashes.' });
-    return;
-  }
-  if (type === 'voice' && name.length < 2) {
-    res.status(400).json({ error: 'Voice channel name must be at least 2 characters.' });
+  const name = sanitizeChannelName(String(req.body?.name || ''));
+  if (name.length < 1) {
+    res.status(400).json({ error: 'Channel name cannot be empty.' });
     return;
   }
   const category =
-    String(req.body?.category || (type === 'voice' ? 'Voice Channels' : 'Text Channels'))
-      .trim()
-      .slice(0, 28) || (type === 'voice' ? 'Voice Channels' : 'Text Channels');
+    sanitizeCategoryName(
+      String(req.body?.category || (type === 'voice' ? 'Voice Channels' : 'Text Channels')),
+    ) || (type === 'voice' ? 'Voice Channels' : 'Text Channels');
   const topic = String(req.body?.topic || '').trim().slice(0, 140);
 
   const channel: ChannelRecord = {
@@ -1697,12 +1741,11 @@ app.patch('/api/servers/:serverId/channels/:channelId', requireAuth, (req: Authe
     server.channels[idx] = tmp;
   }
   if (req.body?.name !== undefined) {
-    const nextName =
-      channel.type === 'text' ? sanitizeChannelName(String(req.body.name)) : String(req.body.name).trim().slice(0, 32);
-    if (nextName.length >= 2) channel.name = nextName;
+    const nextName = sanitizeChannelName(String(req.body.name));
+    if (nextName.length >= 1) channel.name = nextName;
   }
   if (req.body?.category !== undefined) {
-    const cat = String(req.body.category).trim().slice(0, 28);
+    const cat = sanitizeCategoryName(String(req.body.category));
     if (cat) channel.category = cat;
   }
   if (req.body?.topic !== undefined) {
@@ -3178,6 +3221,257 @@ app.delete('/api/servers/:serverId/events/:eventId', requireAuth, (req: AuthedRe
   saveDatabase(db);
   broadcastToServer(server.id, { type: 'event:deleted', serverId: server.id, eventId: event.id });
   res.json({ ok: true });
+});
+
+// Live SFW GIF & Meme search endpoints (no API key required; auto-upgrades if GIPHY_API_KEY is set)
+interface MediaItem {
+  id: string;
+  title: string;
+  url: string;
+  previewUrl: string;
+  source: string;
+}
+
+const mediaCache = new Map<string, { expiresAt: number; items: MediaItem[] }>();
+const MEDIA_HDRS = { 'User-Agent': 'StrikeChatApp/1.0' };
+const NEKOS_REACTIONS = new Map<string, string>([
+  ['laugh', 'laugh'], ['lol', 'laugh'], ['haha', 'laugh'], ['funny', 'laugh'],
+  ['happy', 'happy'], ['joy', 'happy'], ['yay', 'happy'], ['gg', 'thumbsup'],
+  ['dance', 'dance'], ['party', 'dance'], ['vibe', 'dance'], ['music', 'dance'],
+  ['clap', 'clap'], ['applause', 'clap'], ['bravo', 'clap'],
+  ['wave', 'wave'], ['hi', 'wave'], ['hello', 'wave'], ['bye', 'wave'],
+  ['shrug', 'shrug'], ['idk', 'shrug'],
+  ['cry', 'cry'], ['sad', 'cry'], ['sob', 'cry'],
+  ['shocked', 'shocked'], ['omg', 'shocked'], ['wow', 'shocked'], ['surprised', 'shocked'],
+  ['angry', 'angry'], ['mad', 'angry'], ['rage', 'tableflip'], ['tableflip', 'tableflip'],
+  ['facepalm', 'facepalm'], ['bruh', 'facepalm'],
+  ['smile', 'smile'], ['wink', 'wink'], ['blush', 'blush'], ['smug', 'smug'],
+  ['think', 'think'], ['hmm', 'think'], ['confused', 'confused'],
+  ['salute', 'salute'], ['respect', 'salute'], ['f', 'salute'],
+  ['thumbsup', 'thumbsup'], ['nice', 'thumbsup'], ['ok', 'nod'], ['yes', 'nod'], ['no', 'nope'], ['nope', 'nope'],
+  ['hug', 'hug'], ['love', 'hug'], ['highfive', 'highfive'], ['handshake', 'handshake'],
+  ['sleep', 'sleep'], ['tired', 'yawn'], ['bored', 'bored'],
+  ['sip', 'sip'], ['tea', 'sip'], ['bonk', 'bonk'], ['yeet', 'yeet'], ['run', 'run'], ['lurk', 'lurk'], ['stare', 'stare'], ['pat', 'pat'], ['spin', 'spin'],
+]);
+
+function isSafeHttpsUrl(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false;
+  try {
+    const u = new URL(raw);
+    return u.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+app.get('/api/media/gifs', requireAuth, async (req: AuthedRequest, res) => {
+  const q = String(req.query.q || '').trim().toLowerCase().slice(0, 64);
+  const cacheKey = `gifs:${q || 'trending'}`;
+  const cached = mediaCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    res.json({ items: cached.items });
+    return;
+  }
+
+  const items: MediaItem[] = [];
+  const seen = new Set<string>();
+  const push = (item: MediaItem) => {
+    if (!isSafeHttpsUrl(item.url) || seen.has(item.url)) return;
+    seen.add(item.url);
+    items.push(item);
+  };
+
+  try {
+    // Optional upgrade if server has GIPHY_API_KEY configured
+    const giphyKey = process.env.GIPHY_API_KEY?.trim();
+    if (giphyKey) {
+      const endpoint = q
+        ? `https://api.giphy.com/v1/gifs/search?api_key=${encodeURIComponent(giphyKey)}&q=${encodeURIComponent(q)}&limit=18&rating=pg-13`
+        : `https://api.giphy.com/v1/gifs/trending?api_key=${encodeURIComponent(giphyKey)}&limit=18&rating=pg-13`;
+      const r = await fetch(endpoint, { signal: AbortSignal.timeout(5000), headers: MEDIA_HDRS });
+      if (r.ok) {
+        const json = (await r.json()) as {
+          data?: Array<{
+            id: string;
+            title?: string;
+            images?: { original?: { url?: string }; fixed_width?: { url?: string } };
+          }>;
+        };
+        for (const g of json.data || []) {
+          const url = g.images?.fixed_width?.url || g.images?.original?.url;
+          const full = g.images?.original?.url || url;
+          if (full && url) {
+            push({ id: g.id, title: g.title || 'GIF', url: full, previewUrl: url, source: 'giphy' });
+          }
+        }
+      }
+    }
+
+    // No-key live GIF sources
+    if (items.length < 6) {
+      if (q === 'cat' || q === 'cats' || q === 'kitty') {
+        const r = await fetch('https://cataas.com/api/cats?tags=gif&limit=12', {
+          signal: AbortSignal.timeout(5000),
+          headers: MEDIA_HDRS,
+        });
+        if (r.ok) {
+          const arr = (await r.json()) as Array<{ id?: string; _id?: string; tags?: string[] }>;
+          for (const c of arr || []) {
+            const id = c.id || c._id;
+            if (!id) continue;
+            const url = `https://cataas.com/cat/${encodeURIComponent(id)}`;
+            push({
+              id: `cat-${id}`,
+              title: (c.tags && c.tags[0]) || 'Cat GIF',
+              url,
+              previewUrl: url,
+              source: 'cataas',
+            });
+          }
+        }
+      }
+
+      const words = q.split(/\s+/).filter(Boolean);
+      const reactionKey =
+        NEKOS_REACTIONS.get(q) || words.map((w) => NEKOS_REACTIONS.get(w)).find(Boolean);
+      if (reactionKey) {
+        const r = await fetch(`https://nekos.best/api/v2/${reactionKey}?amount=12`, {
+          signal: AbortSignal.timeout(5000),
+          headers: MEDIA_HDRS,
+        });
+        if (r.ok) {
+          const json = (await r.json()) as {
+            results?: Array<{ url?: string; anime_name?: string }>;
+          };
+          for (const g of json.results || []) {
+            if (!g.url) continue;
+            push({
+              id: g.url,
+              title: g.anime_name || reactionKey,
+              url: g.url,
+              previewUrl: g.url,
+              source: 'nekos',
+            });
+          }
+        }
+      }
+
+      // Live SFW reaction GIFs from meme-api (no key required)
+      if (items.length < 12) {
+        const sub = !q || q === 'trending' ? 'reactiongifs' : 'gifs';
+        const r = await fetch(`https://meme-api.com/gimme/${sub}/18`, {
+          signal: AbortSignal.timeout(5000),
+          headers: MEDIA_HDRS,
+        });
+        if (r.ok) {
+          const json = (await r.json()) as {
+            memes?: Array<{ title?: string; url?: string; nsfw?: boolean; spoiler?: boolean }>;
+          };
+          const raw = (json.memes || []).filter(
+            (m) => !m.nsfw && !m.spoiler && m.url && /\.gif(\?|$)/i.test(m.url),
+          );
+          const matching =
+            q && q !== 'trending'
+              ? raw.filter((m) => (m.title || '').toLowerCase().includes(q))
+              : raw;
+          const chosen = matching.length > 0 ? matching : raw;
+          for (const m of chosen) {
+            if (!m.url) continue;
+            push({
+              id: m.url,
+              title: (m.title || 'Reaction GIF').slice(0, 80),
+              url: m.url,
+              previewUrl: m.url,
+              source: 'reddit',
+            });
+          }
+        }
+      }
+    }
+  } catch {
+    // Gracefully return whatever items succeeded
+  }
+
+  const trimmed = items.slice(0, 24);
+  if (trimmed.length > 0) {
+    mediaCache.set(cacheKey, { expiresAt: Date.now() + 60_000, items: trimmed });
+  }
+  res.json({ items: trimmed });
+});
+
+app.get('/api/media/memes', requireAuth, async (req: AuthedRequest, res) => {
+  const q = String(req.query.q || '').trim().toLowerCase().slice(0, 64);
+  const mode = req.query.mode === 'templates' ? 'templates' : 'fresh';
+  const cacheKey = `memes:${mode}:${mode === 'templates' ? 'all' : q || 'feed'}`;
+  const cached = mediaCache.get(cacheKey);
+
+  let items: MediaItem[] = [];
+  if (cached && cached.expiresAt > Date.now()) {
+    items = cached.items;
+  } else {
+    const seen = new Set<string>();
+    const push = (item: MediaItem) => {
+      if (!isSafeHttpsUrl(item.url) || seen.has(item.url)) return;
+      seen.add(item.url);
+      items.push(item);
+    };
+    try {
+      if (mode === 'templates') {
+        const r = await fetch('https://api.imgflip.com/get_memes', {
+          signal: AbortSignal.timeout(5000),
+          headers: MEDIA_HDRS,
+        });
+        if (r.ok) {
+          const json = (await r.json()) as {
+            data?: { memes?: Array<{ id: string; name: string; url: string }> };
+          };
+          for (const m of json.data?.memes || []) {
+            push({
+              id: `tpl-${m.id}`,
+              title: m.name,
+              url: m.url,
+              previewUrl: m.url,
+              source: 'imgflip',
+            });
+          }
+        }
+        if (items.length > 0) {
+          mediaCache.set(cacheKey, { expiresAt: Date.now() + 10 * 60_000, items });
+        }
+      } else {
+        const r = await fetch('https://meme-api.com/gimme/memes/20', {
+          signal: AbortSignal.timeout(5000),
+          headers: MEDIA_HDRS,
+        });
+        if (r.ok) {
+          const json = (await r.json()) as {
+            memes?: Array<{ title?: string; url?: string; nsfw?: boolean; spoiler?: boolean }>;
+          };
+          for (const m of json.memes || []) {
+            if (m.nsfw || m.spoiler || !m.url) continue;
+            if (!/\.(png|jpe?g|webp|gif)(\?|$)/i.test(m.url)) continue;
+            push({
+              id: m.url,
+              title: (m.title || 'Meme').slice(0, 80),
+              url: m.url,
+              previewUrl: m.url,
+              source: 'reddit',
+            });
+          }
+        }
+        if (items.length > 0) {
+          mediaCache.set(cacheKey, { expiresAt: Date.now() + 60_000, items });
+        }
+      }
+    } catch {
+      // Return empty or partial items gracefully
+    }
+  }
+
+  const filtered = q
+    ? items.filter((m) => m.title.toLowerCase().includes(q))
+    : items;
+  res.json({ items: (filtered.length > 0 ? filtered : items).slice(0, mode === 'templates' ? 48 : 24) });
 });
 
 const server = http.createServer(app);

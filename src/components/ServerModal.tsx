@@ -603,12 +603,28 @@ export function CreateChannelModal({
               id="ch-name"
               type="text"
               required
-              maxLength={32}
-              placeholder={type === 'text' ? 'clips-and-highlights' : 'Ranked Queue'}
+              maxLength={64}
+              placeholder={type === 'text' ? '🎮・clips-and-highlights' : '🔊・Ranked Queue'}
               value={name}
               onChange={(e) => setName(e.target.value)}
               className="w-full h-10 px-3 rounded-lg bg-[#111318] border border-white/[0.1] text-sm text-white placeholder:text-[#5B6478] focus:border-[#EF5338] focus:outline-none"
             />
+            <div className="flex flex-wrap items-center gap-1 pt-0.5">
+              {['💬', '🎮', '🔥', '📢', '🎉', '🎵', '📌', '⭐', '・', '│', '✦'].map((sym) => (
+                <button
+                  key={`ch-${sym}`}
+                  type="button"
+                  onClick={() => setName((prev) => (prev + sym).slice(0, 64))}
+                  className="px-1.5 py-0.5 rounded bg-white/[0.05] hover:bg-white/[0.12] text-xs text-[#CBD2DF] transition-colors"
+                  title={`Insert ${sym}`}
+                >
+                  {sym}
+                </button>
+              ))}
+            </div>
+            <p className="text-[11px] text-[#6B7488]">
+              Emojis, spaces, and special characters are allowed.
+            </p>
           </div>
 
           <div className="space-y-1.5">
@@ -618,11 +634,25 @@ export function CreateChannelModal({
             <input
               id="ch-category"
               type="text"
-              maxLength={28}
+              maxLength={48}
+              placeholder="╭・📌 Text Channels"
               value={category}
               onChange={(e) => setCategory(e.target.value)}
-              className="w-full h-10 px-3 rounded-lg bg-[#111318] border border-white/[0.1] text-sm text-white focus:border-[#EF5338] focus:outline-none"
+              className="w-full h-10 px-3 rounded-lg bg-[#111318] border border-white/[0.1] text-sm text-white placeholder:text-[#5B6478] focus:border-[#EF5338] focus:outline-none"
             />
+            <div className="flex flex-wrap items-center gap-1 pt-0.5">
+              {['📌', '💬', '🎧', '🎮', '⚡', '👑', '・', '│', '「', '」'].map((sym) => (
+                <button
+                  key={`cat-${sym}`}
+                  type="button"
+                  onClick={() => setCategory((prev) => (prev + sym).slice(0, 48))}
+                  className="px-1.5 py-0.5 rounded bg-white/[0.05] hover:bg-white/[0.12] text-xs text-[#CBD2DF] transition-colors"
+                  title={`Insert ${sym}`}
+                >
+                  {sym}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className="space-y-1.5">

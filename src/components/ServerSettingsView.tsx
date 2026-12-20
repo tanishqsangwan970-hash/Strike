@@ -942,40 +942,47 @@ export function ServerSettingsView({
               </div>
 
               {canEdit && (
-                <form onSubmit={handleCreateChannel} className="grid sm:grid-cols-[1fr_110px_140px_auto] gap-2.5">
-                  <input
-                    type="text"
-                    placeholder="Channel name"
-                    value={newChName}
-                    onChange={(e) => setNewChName(e.target.value)}
-                    className="h-10 px-3 rounded-lg bg-[#111318] border border-white/[0.1] text-sm text-white focus:border-[#EF5338] focus:outline-none"
-                  />
-                  <select
-                    value={newChType}
-                    onChange={(e) => {
-                      const t = e.target.value as 'text' | 'voice';
-                      setNewChType(t);
-                      setNewChCategory(t === 'voice' ? 'Voice Channels' : 'Text Channels');
-                    }}
-                    className="h-10 px-2.5 rounded-lg bg-[#111318] border border-white/[0.1] text-sm text-white focus:border-[#EF5338] focus:outline-none"
-                  >
-                    <option value="text">Text</option>
-                    <option value="voice">Voice</option>
-                  </select>
-                  <input
-                    type="text"
-                    value={newChCategory}
-                    onChange={(e) => setNewChCategory(e.target.value)}
-                    placeholder="Category"
-                    className="h-10 px-3 rounded-lg bg-[#111318] border border-white/[0.1] text-sm text-white focus:border-[#EF5338] focus:outline-none"
-                  />
-                  <button
-                    type="submit"
-                    disabled={busy || !newChName.trim()}
-                    className="h-10 px-4 rounded-lg bg-[#EF5338] hover:bg-[#DC482E] disabled:opacity-50 text-xs font-semibold text-white whitespace-nowrap"
-                  >
-                    Add
-                  </button>
+                <form onSubmit={handleCreateChannel} className="space-y-2">
+                  <div className="grid sm:grid-cols-[1fr_110px_160px_auto] gap-2.5">
+                    <input
+                      type="text"
+                      maxLength={64}
+                      placeholder="🎮・channel-name"
+                      value={newChName}
+                      onChange={(e) => setNewChName(e.target.value)}
+                      className="h-10 px-3 rounded-lg bg-[#111318] border border-white/[0.1] text-sm text-white placeholder:text-[#5B6478] focus:border-[#EF5338] focus:outline-none"
+                    />
+                    <select
+                      value={newChType}
+                      onChange={(e) => {
+                        const t = e.target.value as 'text' | 'voice';
+                        setNewChType(t);
+                        setNewChCategory(t === 'voice' ? 'Voice Channels' : 'Text Channels');
+                      }}
+                      className="h-10 px-2.5 rounded-lg bg-[#111318] border border-white/[0.1] text-sm text-white focus:border-[#EF5338] focus:outline-none"
+                    >
+                      <option value="text">Text</option>
+                      <option value="voice">Voice</option>
+                    </select>
+                    <input
+                      type="text"
+                      maxLength={48}
+                      value={newChCategory}
+                      onChange={(e) => setNewChCategory(e.target.value)}
+                      placeholder="📌 Category"
+                      className="h-10 px-3 rounded-lg bg-[#111318] border border-white/[0.1] text-sm text-white placeholder:text-[#5B6478] focus:border-[#EF5338] focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={busy || !newChName.trim()}
+                      className="h-10 px-4 rounded-lg bg-[#EF5338] hover:bg-[#DC482E] disabled:opacity-50 text-xs font-semibold text-white whitespace-nowrap"
+                    >
+                      Add
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-[#6B7488]">
+                    Emojis, unicode symbols, spaces, and special characters are supported in channel and category names.
+                  </p>
                 </form>
               )}
 
@@ -1062,13 +1069,15 @@ export function ServerSettingsView({
                         <div className="grid sm:grid-cols-3 gap-2.5 pt-2 border-t border-white/[0.05]">
                           <input
                             type="text"
+                            maxLength={64}
                             value={editChName}
                             onChange={(e) => setEditChName(e.target.value)}
-                            placeholder="Channel name"
+                            placeholder="Channel name (emojis allowed)"
                             className="h-9 px-3 rounded-md bg-[#111318] border border-white/[0.1] text-xs text-white"
                           />
                           <input
                             type="text"
+                            maxLength={140}
                             value={editChTopic}
                             onChange={(e) => setEditChTopic(e.target.value)}
                             placeholder="Channel topic"

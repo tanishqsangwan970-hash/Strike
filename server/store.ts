@@ -13,6 +13,8 @@ export interface UserRecord {
   displayName: string;
   avatarUrl: string;
   avatarFrame: string;
+  avatarDecoration?: string;
+  profileEffect?: string;
   nameColor: string;
   bannerColor: string;
   bannerGradient: string;
@@ -742,6 +744,8 @@ export function loadDatabase(): StrikeDatabase {
       for (const u of Object.values(parsed.users)) {
         u.plan = u.plan || 'free';
         u.avatarFrame = u.avatarFrame || 'none';
+        u.avatarDecoration = u.avatarDecoration || 'none';
+        u.profileEffect = u.profileEffect || 'none';
         u.nameColor = u.nameColor || 'default';
         u.bannerGradient = u.bannerGradient || 'none';
         u.sparks = typeof u.sparks === 'number' ? u.sparks : 0;
@@ -819,6 +823,8 @@ export function sanitizePublicUser(user: UserRecord) {
     displayName: user.displayName,
     avatarUrl: user.avatarUrl,
     avatarFrame: user.avatarFrame || 'none',
+    avatarDecoration: user.avatarDecoration || 'none',
+    profileEffect: user.profileEffect || 'none',
     nameColor: user.nameColor || 'default',
     bannerColor: user.bannerColor,
     bannerGradient: user.bannerGradient || 'none',

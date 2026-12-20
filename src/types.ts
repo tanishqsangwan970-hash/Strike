@@ -9,6 +9,8 @@ export interface PublicUser {
   displayName: string;
   avatarUrl: string;
   avatarFrame: string;
+  avatarDecoration?: string;
+  profileEffect?: string;
   nameColor: string;
   bannerColor: string;
   bannerGradient: string;
@@ -433,6 +435,84 @@ export const AVATAR_FRAMES: FrameOption[] = [
     label: 'Chrome',
     minPlan: 'flare',
     ringClass: 'p-[2.5px] bg-gradient-to-tr from-[#64748B] via-[#E2E8F0] to-[#334155]',
+  },
+];
+
+export interface AvatarDecorationOption {
+  id: string;
+  label: string;
+  minPlan: FlarePlan;
+  previewColor: string;
+}
+
+export const AVATAR_DECORATIONS: AvatarDecorationOption[] = [
+  { id: 'none', label: 'None', minPlan: 'free', previewColor: '#374151' },
+  { id: 'orbit', label: 'Orbit Ring', minPlan: 'flare_basic', previewColor: '#EF5338' },
+  { id: 'glow', label: 'Ember Aura', minPlan: 'flare_basic', previewColor: '#F97316' },
+  { id: 'prism', label: 'Prism Spin', minPlan: 'flare', previewColor: '#A855F7' },
+  { id: 'flame', label: 'Flare Halo', minPlan: 'flare', previewColor: '#FF512F' },
+  { id: 'cyber', label: 'Cyber Pulse', minPlan: 'flare', previewColor: '#06B6D4' },
+  { id: 'sparkles', label: 'Starlight', minPlan: 'flare', previewColor: '#FACC15' },
+];
+
+export interface ProfileEffectOption {
+  id: string;
+  label: string;
+  desc: string;
+  minPlan: FlarePlan;
+  previewBg: string;
+}
+
+export const PROFILE_EFFECTS: ProfileEffectOption[] = [
+  { id: 'none', label: 'None', desc: 'Clean static banner', minPlan: 'free', previewBg: '#1C2029' },
+  {
+    id: 'aurora',
+    label: 'Aurora Drift',
+    desc: 'Shimmering northern-lights wash',
+    minPlan: 'flare_basic',
+    previewBg: 'linear-gradient(120deg, #0ea5e9, #6366f1, #10b981)',
+  },
+  {
+    id: 'sparks',
+    label: 'Ember Sparks',
+    desc: 'Rising glowing embers',
+    minPlan: 'flare_basic',
+    previewBg: 'linear-gradient(180deg, #1f1412, #ef5338)',
+  },
+  {
+    id: 'pulse',
+    label: 'Solar Pulse',
+    desc: 'Breathing radiant glow',
+    minPlan: 'flare_basic',
+    previewBg: 'radial-gradient(circle, #f59e0b, #1c1917)',
+  },
+  {
+    id: 'rain',
+    label: 'Neon Rain',
+    desc: 'Angled electric rain streaks',
+    minPlan: 'flare',
+    previewBg: 'linear-gradient(135deg, #0f172a, #06b6d4)',
+  },
+  {
+    id: 'sakura',
+    label: 'Sakura Petals',
+    desc: 'Drifting blossom petals',
+    minPlan: 'flare',
+    previewBg: 'linear-gradient(135deg, #3b1d2e, #f472b6)',
+  },
+  {
+    id: 'confetti',
+    label: 'Confetti Glow',
+    desc: 'Floating celebratory sparks',
+    minPlan: 'flare',
+    previewBg: 'linear-gradient(135deg, #1e1b4b, #eab308, #ec4899)',
+  },
+  {
+    id: 'cyber',
+    label: 'Cyber Scan',
+    desc: 'Animated holo scanlines',
+    minPlan: 'flare',
+    previewBg: 'linear-gradient(180deg, #090d16, #22d3ee)',
   },
 ];
 

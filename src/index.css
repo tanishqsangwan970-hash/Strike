@@ -120,3 +120,166 @@ html[data-strike-theme="ash"] .bg-\[\#12141A\] {
   background-color: #1a1e28 !important;
 }
 
+/* Flare Chat Background presets */
+html[data-strike-bg="ember"] .strike-chat-surface {
+  background-image:
+    radial-gradient(ellipse 80% 55% at 15% 10%, rgba(239, 83, 56, 0.16), transparent 65%),
+    radial-gradient(ellipse 70% 50% at 88% 92%, rgba(245, 158, 11, 0.1), transparent 60%);
+}
+html[data-strike-bg="nebula"] .strike-chat-surface {
+  background-image:
+    radial-gradient(ellipse 75% 55% at 20% 12%, rgba(99, 102, 241, 0.19), transparent 65%),
+    radial-gradient(ellipse 65% 55% at 85% 88%, rgba(168, 85, 247, 0.14), transparent 60%);
+}
+html[data-strike-bg="emerald"] .strike-chat-surface {
+  background-image:
+    radial-gradient(ellipse 75% 55% at 18% 15%, rgba(16, 185, 129, 0.16), transparent 65%),
+    radial-gradient(ellipse 65% 50% at 85% 85%, rgba(6, 182, 212, 0.1), transparent 60%);
+}
+html[data-strike-bg="ocean"] .strike-chat-surface {
+  background-image:
+    radial-gradient(ellipse 80% 60% at 50% 0%, rgba(14, 165, 233, 0.17), transparent 65%),
+    radial-gradient(ellipse 75% 50% at 50% 100%, rgba(6, 182, 212, 0.11), transparent 65%);
+}
+html[data-strike-bg="grid"] .strike-chat-surface {
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+
+/* Flare Animated Avatar Decorations */
+@keyframes strike-spin-slow {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes strike-pulse-aura {
+  0%, 100% {
+    transform: scale(0.96);
+    opacity: 0.65;
+  }
+  50% {
+    transform: scale(1.1);
+    opacity: 1;
+  }
+}
+@keyframes strike-twinkle {
+  0%, 100% {
+    opacity: 0.35;
+    transform: scale(0.75);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.2);
+  }
+}
+
+.strike-deco-orbit {
+  background: conic-gradient(from 0deg, #ef5338, transparent 35%, #f59e0b 55%, transparent 85%, #ef5338);
+  animation: strike-spin-slow 3.2s linear infinite;
+}
+.strike-deco-prism {
+  background: conic-gradient(from 0deg, #ef5338, #f59e0b, #10b981, #06b6d4, #8b5cf6, #ec4899, #ef5338);
+  animation: strike-spin-slow 2.8s linear infinite;
+}
+.strike-deco-cyber {
+  border: 2px dashed #22d3ee;
+  box-shadow: 0 0 12px rgba(34, 211, 238, 0.45);
+  animation: strike-spin-slow 6s linear infinite;
+}
+.strike-deco-glow {
+  box-shadow: 0 0 0 2px rgba(249, 115, 22, 0.7), 0 0 16px rgba(239, 83, 56, 0.65);
+  animation: strike-pulse-aura 2.2s ease-in-out infinite;
+}
+.strike-deco-flame {
+  background: conic-gradient(from 0deg, #dc2626, #f97316, #facc15, #ef4444, #dc2626);
+  box-shadow: 0 0 14px rgba(239, 68, 68, 0.65);
+  animation: strike-spin-slow 2.4s linear infinite, strike-pulse-aura 1.9s ease-in-out infinite;
+}
+.strike-deco-sparkle-dot {
+  animation: strike-twinkle 1.8s ease-in-out infinite;
+}
+
+/* Flare Animated Profile Banner Effects */
+@keyframes strike-aurora-shift {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+@keyframes strike-spark-rise {
+  0% {
+    transform: translateY(105%) scale(0.7);
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(-20%) scale(1.1);
+    opacity: 0;
+  }
+}
+@keyframes strike-rain-fall {
+  0% {
+    transform: translate(-10%, -100%) rotate(18deg);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translate(15%, 160%) rotate(18deg);
+    opacity: 0;
+  }
+}
+@keyframes strike-petal-drift {
+  0% {
+    transform: translate(0, -15%) rotate(0deg);
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.95;
+  }
+  100% {
+    transform: translate(26px, 120%) rotate(210deg);
+    opacity: 0;
+  }
+}
+@keyframes strike-scanline {
+  0% {
+    transform: translateY(-100%);
+  }
+  100% {
+    transform: translateY(250%);
+  }
+}
+
+.strike-fx-aurora {
+  background: linear-gradient(120deg, rgba(14, 165, 233, 0.42), rgba(99, 102, 241, 0.42), rgba(16, 185, 129, 0.38), rgba(236, 72, 153, 0.34));
+  background-size: 300% 300%;
+  animation: strike-aurora-shift 6s ease infinite;
+}
+.strike-fx-pulse {
+  background: radial-gradient(circle at 50% 45%, rgba(245, 158, 11, 0.48), rgba(239, 83, 56, 0.22) 45%, transparent 72%);
+  animation: strike-pulse-aura 2.8s ease-in-out infinite;
+}
+.strike-fx-spark {
+  animation: strike-spark-rise 2.8s linear infinite;
+}
+.strike-fx-rain {
+  animation: strike-rain-fall 1.6s linear infinite;
+}
+.strike-fx-petal {
+  animation: strike-petal-drift 4.2s ease-in-out infinite;
+}
+.strike-fx-scan {
+  background: linear-gradient(180deg, transparent, rgba(34, 211, 238, 0.38), transparent);
+  animation: strike-scanline 2.6s linear infinite;
+}

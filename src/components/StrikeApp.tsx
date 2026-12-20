@@ -66,6 +66,7 @@ import { ChatView } from './ChatView';
 import { DmProfilePanel } from './DmProfilePanel';
 import { FlareView } from './FlareView';
 import { FriendsView } from './FriendsView';
+import { ProfileEffectOverlay } from './ProfileEffectOverlay';
 import { ProfileSetupModal } from './ProfileSetupModal';
 import { ServerEventsModal } from './ServerEventsModal';
 import {
@@ -154,8 +155,9 @@ export function StrikeApp({
   const [callMinimized, setCallMinimized] = useState(false);
   const [callNotice, setCallNotice] = useState<string | null>(null);
 
-  // User preferences (stored in localStorage)
-  const { prefs, updatePrefs, resetPrefs } = useUserPreferences();
+  // User preferences (stored in localStorage; themes & backgrounds require Flare Basic+ or Owner)
+  const canCustomizeTheme = Boolean(me.isOwner) || me.plan !== 'free';
+  const { prefs, updatePrefs, resetPrefs } = useUserPreferences(canCustomizeTheme);
 
   // Modals
   const [showProfileModal, setShowProfileModal] = useState(!initialData.me.profileCompleted);
@@ -1473,6 +1475,8 @@ export function StrikeApp({
                             src={peer.avatarUrl}
                             name={peer.displayName}
                             size="sm"
+                            frame={peer.avatarFrame}
+                            decoration={peer.avatarDecoration}
                             status={presence[peer.id] || 'offline'}
                             showStatus
                             ringColor="border-[#161920]"
@@ -1840,6 +1844,7 @@ export function StrikeApp({
                     name={user.displayName}
                     size="sm"
                     frame={user.avatarFrame}
+                    decoration={user.avatarDecoration}
                     status={presence[user.id] || 'online'}
                     showStatus
                     ringColor="border-[#161920]"
@@ -1921,29 +1926,31 @@ export function StrikeApp({
             className="w-full max-w-xs max-h-[90dvh] overflow-y-auto strike-scroll rounded-2xl bg-[#181B23] border border-white/[0.1] shadow-2xl my-auto"
           >
             <div
-              className="h-20 relative"
+              className="h-20 relative overflow-hidden"
               style={
                 inspectedUser.bannerGradient && inspectedUser.bannerGradient !== 'none'
                   ? { backgroundImage: inspectedUser.bannerGradient }
                   : { backgroundColor: inspectedUser.bannerColor || '#232732' }
               }
             >
+              <ProfileEffectOverlay effect={inspectedUser.profileEffect} />
               <button
                 type="button"
                 onClick={() => setInspectedUser(null)}
                 aria-label="Close profile"
-                className="w-7 h-7 rounded-full bg-black/40 hover:bg-black/60 text-white flex items-center justify-center absolute top-3 right-3"
+                className="w-7 h-7 rounded-full bg-black/40 hover:bg-black/60 text-white flex items-center justify-center absolute top-3 right-3 z-10"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
             <div className="px-5 pb-5">
-              <div className="-mt-10 mb-3 inline-block rounded-full p-1 bg-[#181B23]">
+              <div className="-mt-10 mb-3 inline-block rounded-full p-1 bg-[#181B23] relative z-[2]">
                 <Avatar
                   src={inspectedUser.avatarUrl}
                   name={inspectedUser.displayName}
                   size="lg"
                   frame={inspectedUser.avatarFrame}
+                  decoration={inspectedUser.avatarDecoration}
                   status={presence[inspectedUser.id] || 'offline'}
                   showStatus
                   ringColor="border-[#181B23]"

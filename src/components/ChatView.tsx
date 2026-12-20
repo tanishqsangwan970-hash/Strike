@@ -13,6 +13,7 @@ import {
   Search,
   Send,
   Smile,
+  Sparkles,
   Trash2,
   UserCircle,
   Users,
@@ -45,6 +46,7 @@ import {
   STATUS_LABELS,
 } from '../types';
 import { Avatar, FlareBadge } from './Avatar';
+import { ChatMediaPicker, MediaPickerTab } from './ChatMediaPicker';
 
 interface ChatViewProps {
   scopeType: 'channel' | 'dm';
@@ -123,6 +125,7 @@ export function ChatView({
   const [revealedImages, setRevealedImages] = useState<Set<string>>(() => new Set());
   const [mentionQuery, setMentionQuery] = useState<{ start: number; end: number; query: string } | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
+  const [mediaPickerTab, setMediaPickerTab] = useState<MediaPickerTab | null>(null);
   const [error, setError] = useState('');
   const fileRef = useRef<HTMLInputElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -316,6 +319,39 @@ export function ChatView({
     }
   }
 
+  function insertEmojiAtCursor(emoji: string) {
+    const input = inputRef.current;
+    const start = input?.selectionStart ?? draft.length;
+    const end = input?.selectionEnd ?? start;
+    const next = (draft.slice(0, start) + emoji + draft.slice(end)).slice(0, 2000);
+    setDraft(next);
+    const nextCursor = Math.min(start + emoji.length, next.length);
+    window.setTimeout(() => {
+      inputRef.current?.focus();
+      inputRef.current?.setSelectionRange(nextCursor, nextCursor);
+    }, 0);
+  }
+
+  async function handleSendMediaAttachment(media: MessageAttachment, caption?: string) {
+    if (sending) return;
+    setError('');
+    setSending(true);
+    notifyTyping(false);
+    try {
+      const res = await api.sendMessage(scopeType, targetId, {
+        content: caption ? caption.trim() : '',
+        replyToId: replyTo?.id,
+        attachment: media,
+      });
+      onMessageCreated(res.message);
+      setReplyTo(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not send media.');
+    } finally {
+      setSending(false);
+    }
+  }
+
   async function handleSaveEdit(messageId: string) {
     const text = editDraft.trim();
     if (!text) return;
@@ -386,7 +422,7 @@ export function ChatView({
     : [];
 
   return (
-    <div className="flex-1 flex flex-col min-w-0 bg-[#1C2029]">
+    <div className="flex-1 flex flex-col min-w-0 bg-[#1C2029] strike-chat-surface">
       {/* Channel / DM header */}
       <header className="h-12 px-2.5 sm:px-4 border-b border-white/[0.06] flex items-center justify-between gap-2 sm:gap-3 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
@@ -1005,6 +1041,15 @@ export function ChatView({
         )}
 
         <div className="relative">
+          {mediaPickerTab && (
+            <ChatMediaPicker
+              initialTab={mediaPickerTab}
+              onSelectEmoji={insertEmojiAtCursor}
+              onSendMedia={handleSendMediaAttachment}
+              onClose={() => setMediaPickerTab(null)}
+            />
+          )}
+
           {mentionQuery && mentionSuggestions.length > 0 && (
             <div
               role="listbox"
@@ -1144,6 +1189,48 @@ export function ChatView({
               maxLength={2000}
               className="flex-1 bg-transparent text-[15px] text-white placeholder:text-[#6B7488] focus:outline-none min-w-0"
             />
+
+            <div className="flex items-center gap-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setMediaPickerTab((cur) => (cur === 'gif' ? null : 'gif'))}
+                title="Send GIF"
+                aria-label="Open GIF picker"
+                className={`h-8 px-1.5 rounded-lg flex items-center justify-center text-[10px] font-extrabold tracking-tight border transition-colors ${
+                  mediaPickerTab === 'gif'
+                    ? 'bg-[#EF5338]/20 border-[#EF5338]/50 text-[#FFB4A3]'
+                    : 'border-white/[0.15] text-[#CBD2DF] hover:text-white hover:bg-white/[0.08]'
+                }`}
+              >
+                GIF
+              </button>
+              <button
+                type="button"
+                onClick={() => setMediaPickerTab((cur) => (cur === 'meme' ? null : 'meme'))}
+                title="Send Meme"
+                aria-label="Open Meme picker"
+                className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors ${
+                  mediaPickerTab === 'meme'
+                    ? 'bg-[#EF5338]/20 text-[#FFB4A3]'
+                    : 'text-[#8B93A7] hover:text-white hover:bg-white/[0.08]'
+                }`}
+              >
+                <Sparkles className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setMediaPickerTab((cur) => (cur === 'emoji' ? null : 'emoji'))}
+                title="Insert Emoji"
+                aria-label="Open Emoji picker"
+                className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors ${
+                  mediaPickerTab === 'emoji'
+                    ? 'bg-[#EF5338]/20 text-[#FFB4A3]'
+                    : 'text-[#8B93A7] hover:text-[#FDE68A] hover:bg-white/[0.08]'
+                }`}
+              >
+                <Smile className="w-4 h-4" />
+              </button>
+            </div>
 
             <button
               type="submit"

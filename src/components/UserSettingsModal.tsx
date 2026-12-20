@@ -35,6 +35,7 @@ import {
 import { api, fileToDataUrl } from '../lib/api';
 import { playPingSound } from '../lib/mentions';
 import {
+  ChatBackground,
   formatMessageTimestamp,
   getNotificationPermissionState,
   MessageDisplayMode,
@@ -46,6 +47,7 @@ import {
 import {
   ActivityKind,
   AuthUser,
+  AVATAR_DECORATIONS,
   AVATAR_FRAMES,
   BANNER_GRADIENTS,
   formatActivityLabel,
@@ -56,6 +58,7 @@ import {
   PLAN_LABELS,
   PolicyPageId,
   POPULAR_GAMES,
+  PROFILE_EFFECTS,
   PublicUser,
   Server,
   ShopItem,
@@ -65,6 +68,7 @@ import {
   UserStatus,
 } from '../types';
 import { Avatar, FlareBadge } from './Avatar';
+import { ProfileEffectOverlay } from './ProfileEffectOverlay';
 
 export type UserSettingsTab =
   | 'account'
@@ -112,6 +116,46 @@ const THEME_OPTIONS: Array<{
   { id: 'midnight', label: 'Midnight', desc: 'Deep blue-black contrast', swatch: '#111626', sidebarSwatch: '#0D111E' },
   { id: 'amoled', label: 'Onyx Black', desc: 'Pure OLED dark surfaces', swatch: '#08090C', sidebarSwatch: '#030405' },
   { id: 'ash', label: 'Soft Ash', desc: 'Slightly lifted charcoal', swatch: '#252B38', sidebarSwatch: '#1F2430' },
+];
+
+const BACKGROUND_OPTIONS: Array<{
+  id: ChatBackground;
+  label: string;
+  desc: string;
+  preview: string;
+}> = [
+  { id: 'default', label: 'Default', desc: 'Clean solid slate', preview: '#1C2029' },
+  {
+    id: 'ember',
+    label: 'Ember Glow',
+    desc: 'Warm coral & amber wash',
+    preview: 'radial-gradient(circle at 20% 20%, rgba(239,83,56,0.45), #1C2029 70%)',
+  },
+  {
+    id: 'nebula',
+    label: 'Nebula',
+    desc: 'Soft indigo & violet mist',
+    preview: 'radial-gradient(circle at 20% 20%, rgba(99,102,241,0.5), #141726 70%)',
+  },
+  {
+    id: 'emerald',
+    label: 'Emerald Dusk',
+    desc: 'Deep forest aurora',
+    preview: 'radial-gradient(circle at 20% 20%, rgba(16,185,129,0.45), #131E1D 70%)',
+  },
+  {
+    id: 'ocean',
+    label: 'Ocean Abyss',
+    desc: 'Calm cyan & teal vignette',
+    preview: 'radial-gradient(circle at 50% 0%, rgba(14,165,233,0.45), #111926 70%)',
+  },
+  {
+    id: 'grid',
+    label: 'Carbon Grid',
+    desc: 'Crisp studio grid lines',
+    preview:
+      'linear-gradient(rgba(255,255,255,0.08) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.08) 1px, transparent 1px), #1C2029',
+  },
 ];
 
 const LOCALE_OPTIONS = [
@@ -246,6 +290,8 @@ export function UserSettingsModal({
   const [username, setUsername] = useState(me.username);
   const [avatarUrl, setAvatarUrl] = useState(me.avatarUrl);
   const [avatarFrame, setAvatarFrame] = useState(me.avatarFrame || 'none');
+  const [avatarDecoration, setAvatarDecoration] = useState(me.avatarDecoration || 'none');
+  const [profileEffect, setProfileEffect] = useState(me.profileEffect || 'none');
   const [nameColor, setNameColor] = useState(me.nameColor || 'default');
   const [bannerColor, setBannerColor] = useState(me.bannerColor);
   const [bannerGradient, setBannerGradient] = useState(me.bannerGradient || 'none');
@@ -286,6 +332,7 @@ export function UserSettingsModal({
   const micTestRafRef = useRef<number | null>(null);
 
   const isOwner = Boolean(me.isOwner);
+  const canCustomizeTheme = isOwner || me.plan !== 'free';
   const maxBio = me.plan === 'flare' || isOwner ? 380 : 190;
   const ownedItemIds = useMemo(() => new Set(me.ownedItemIds || []), [me.ownedItemIds]);
 
@@ -314,6 +361,8 @@ export function UserSettingsModal({
     setUsername(me.username);
     setAvatarUrl(me.avatarUrl);
     setAvatarFrame(me.avatarFrame || 'none');
+    setAvatarDecoration(me.avatarDecoration || 'none');
+    setProfileEffect(me.profileEffect || 'none');
     setNameColor(me.nameColor || 'default');
     setBannerColor(me.bannerColor);
     setBannerGradient(me.bannerGradient || 'none');
@@ -505,6 +554,8 @@ export function UserSettingsModal({
         username: username.trim().toLowerCase(),
         avatarUrl,
         avatarFrame,
+        avatarDecoration,
+        profileEffect,
         nameColor,
         bannerColor,
         bannerGradient,
@@ -1052,20 +1103,23 @@ export function UserSettingsModal({
               {/* Live preview card */}
               <div className="rounded-2xl bg-[#12141A] border border-white/[0.08] overflow-hidden">
                 <div
-                  className="h-20 w-full"
+                  className="h-24 w-full relative overflow-hidden"
                   style={
                     activeGradient
                       ? { backgroundImage: activeGradient }
                       : { backgroundColor: bannerColor || '#1E222B' }
                   }
-                />
+                >
+                  <ProfileEffectOverlay effect={profileEffect} />
+                </div>
                 <div className="px-5 pb-4">
-                  <div className="-mt-9 flex items-end justify-between gap-3">
+                  <div className="-mt-9 flex items-end justify-between gap-3 relative z-[2]">
                     <Avatar
                       src={avatarUrl}
                       name={displayName || me.displayName}
                       size="xl"
                       frame={avatarFrame}
+                      decoration={avatarDecoration}
                       status={status}
                       showStatus
                       ringColor="border-[#12141A]"
@@ -1234,6 +1288,7 @@ export function UserSettingsModal({
                     {BANNER_GRADIENTS.map((g) => {
                       const unlocked =
                         g.id === 'none' ||
+                        isOwner ||
                         hasPlanAccess(me.plan, g.minPlan) ||
                         hasShopUnlock('banner', g.id);
                       return (
@@ -1264,6 +1319,7 @@ export function UserSettingsModal({
                     {AVATAR_FRAMES.map((frame) => {
                       const unlocked =
                         frame.id === 'none' ||
+                        isOwner ||
                         hasPlanAccess(me.plan, frame.minPlan) ||
                         hasShopUnlock('frame', frame.id);
                       return (
@@ -1289,11 +1345,112 @@ export function UserSettingsModal({
                 </div>
 
                 <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-[#CBD2DF]">
+                      Animated Avatar Decoration
+                    </span>
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FF7A2F]/15 text-[10px] font-semibold text-[#FF9B5C]">
+                      <Flame className="w-2.5 h-2.5" />
+                      Flare Perk
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {AVATAR_DECORATIONS.map((deco) => {
+                      const unlocked =
+                        deco.id === 'none' ||
+                        isOwner ||
+                        hasPlanAccess(me.plan, deco.minPlan);
+                      return (
+                        <button
+                          key={deco.id}
+                          type="button"
+                          disabled={!unlocked}
+                          onClick={() => setAvatarDecoration(deco.id)}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
+                            avatarDecoration === deco.id
+                              ? 'border-[#EF5338] bg-[#EF5338]/15 text-white'
+                              : unlocked
+                                ? 'border-white/[0.08] bg-[#12141A] text-[#CBD2DF] hover:border-white/25'
+                                : 'border-white/[0.04] bg-[#12141A]/50 text-[#6B7488] cursor-not-allowed'
+                          }`}
+                        >
+                          <span
+                            className="w-2.5 h-2.5 rounded-full"
+                            style={{ backgroundColor: deco.previewColor }}
+                          />
+                          {!unlocked && <Lock className="w-3 h-3" />}
+                          <span>{deco.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-[#CBD2DF]">
+                      Animated Profile Effect
+                    </span>
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FF7A2F]/15 text-[10px] font-semibold text-[#FF9B5C]">
+                      <Sparkles className="w-2.5 h-2.5" />
+                      Flare Perk
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {PROFILE_EFFECTS.map((fx) => {
+                      const unlocked =
+                        fx.id === 'none' ||
+                        isOwner ||
+                        hasPlanAccess(me.plan, fx.minPlan);
+                      const active = profileEffect === fx.id;
+                      return (
+                        <button
+                          key={fx.id}
+                          type="button"
+                          disabled={!unlocked}
+                          onClick={() => setProfileEffect(fx.id)}
+                          className={`rounded-xl border p-2 text-left transition-colors ${
+                            active
+                              ? 'border-[#EF5338] bg-[#EF5338]/15'
+                              : unlocked
+                                ? 'border-white/[0.08] bg-[#12141A] hover:border-white/25'
+                                : 'border-white/[0.04] bg-[#12141A]/50 opacity-60 cursor-not-allowed'
+                          }`}
+                        >
+                          <div
+                            className="h-9 rounded-lg relative overflow-hidden mb-1.5 border border-white/[0.08]"
+                            style={{ background: fx.previewBg }}
+                          >
+                            <ProfileEffectOverlay effect={fx.id} />
+                            {!unlocked && (
+                              <span className="absolute top-1 right-1 w-4 h-4 rounded-full bg-black/70 text-[#CBD2DF] flex items-center justify-center">
+                                <Lock className="w-2.5 h-2.5" />
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] font-semibold text-white truncate">
+                            {fx.label}
+                          </div>
+                          <div className="text-[10px] text-[#8B93A7] truncate">
+                            {fx.minPlan === 'free'
+                              ? 'Free'
+                              : fx.minPlan === 'flare_basic'
+                                ? 'Flare Basic'
+                                : 'Flare'}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-2">
                   <span className="text-xs font-medium text-[#CBD2DF]">Name Color</span>
                   <div className="flex flex-wrap gap-2">
                     {NAME_COLORS.map((color) => {
                       const unlocked =
                         color.id === 'default' ||
+                        isOwner ||
                         hasPlanAccess(me.plan, color.minPlan) ||
                         hasShopUnlock('name_color', color.id);
                       return (
@@ -1666,29 +1823,134 @@ export function UserSettingsModal({
                 </div>
               </div>
 
-              {/* Themes */}
+              {/* Themes (Flare Basic+ or Owner) */}
               <div className="space-y-2.5">
-                <div className="text-xs font-semibold uppercase tracking-wide text-[#8B93A7]">Theme</div>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-semibold uppercase tracking-wide text-[#8B93A7]">
+                    Color Theme
+                  </div>
+                  {!canCustomizeTheme && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FF7A2F]/15 text-[10px] font-semibold text-[#FF9B5C]">
+                      <Flame className="w-2.5 h-2.5" />
+                      Flare Basic required
+                    </span>
+                  )}
+                </div>
+
+                {!canCustomizeTheme && (
+                  <div className="rounded-xl bg-[#FF7A2F]/10 border border-[#FF7A2F]/25 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                    <div className="text-xs text-[#FDE6D2]">
+                      Unlock custom color themes and chat backgrounds with{' '}
+                      <span className="font-semibold text-white">Flare Basic</span> or higher.
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onOpenFlare();
+                        onClose();
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-[#EF5338] hover:bg-[#DC482E] text-xs font-semibold text-white whitespace-nowrap"
+                    >
+                      Get Flare
+                    </button>
+                  </div>
+                )}
+
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   {THEME_OPTIONS.map((t) => {
-                    const active = prefs.theme === t.id;
+                    const locked = t.id !== 'dark' && !canCustomizeTheme;
+                    const active = (canCustomizeTheme ? prefs.theme : 'dark') === t.id;
                     return (
                       <button
                         key={t.id}
                         type="button"
-                        onClick={() => onUpdatePrefs({ theme: t.id })}
-                        className={`rounded-xl border p-3 text-left transition-colors ${
+                        onClick={() => {
+                          if (locked) {
+                            showNotice('err', 'Flare Basic or higher is required for custom themes.');
+                            return;
+                          }
+                          onUpdatePrefs({ theme: t.id });
+                        }}
+                        className={`rounded-xl border p-3 text-left transition-colors relative ${
                           active
                             ? 'border-[#EF5338] bg-[#EF5338]/10'
-                            : 'border-white/[0.08] bg-[#181B23] hover:border-white/25'
+                            : locked
+                              ? 'border-white/[0.05] bg-[#181B23]/60 opacity-65 hover:opacity-85'
+                              : 'border-white/[0.08] bg-[#181B23] hover:border-white/25'
                         }`}
                       >
-                        <div className="h-10 rounded-lg overflow-hidden border border-white/[0.1] flex mb-2">
+                        <div className="h-10 rounded-lg overflow-hidden border border-white/[0.1] flex mb-2 relative">
                           <div className="w-1/3 h-full" style={{ backgroundColor: t.sidebarSwatch }} />
                           <div className="flex-1 h-full" style={{ backgroundColor: t.swatch }} />
+                          {locked && (
+                            <span className="absolute top-1 right-1 w-4 h-4 rounded-full bg-black/75 text-[#CBD2DF] flex items-center justify-center">
+                              <Lock className="w-2.5 h-2.5" />
+                            </span>
+                          )}
                         </div>
                         <div className="text-xs font-semibold text-white">{t.label}</div>
                         <div className="text-[10px] text-[#8B93A7] mt-0.5">{t.desc}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Chat Backgrounds (Flare Basic+ or Owner) */}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-semibold uppercase tracking-wide text-[#8B93A7]">
+                    Chat Background
+                  </div>
+                  {!canCustomizeTheme && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FF7A2F]/15 text-[10px] font-semibold text-[#FF9B5C]">
+                      <Lock className="w-2.5 h-2.5" />
+                      Flare Basic+
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                  {BACKGROUND_OPTIONS.map((bg) => {
+                    const locked = bg.id !== 'default' && !canCustomizeTheme;
+                    const active =
+                      (canCustomizeTheme ? prefs.chatBackground || 'default' : 'default') === bg.id;
+                    return (
+                      <button
+                        key={bg.id}
+                        type="button"
+                        onClick={() => {
+                          if (locked) {
+                            showNotice(
+                              'err',
+                              'Flare Basic or higher is required for custom chat backgrounds.',
+                            );
+                            return;
+                          }
+                          onUpdatePrefs({ chatBackground: bg.id });
+                        }}
+                        className={`rounded-xl border p-2.5 text-left transition-colors ${
+                          active
+                            ? 'border-[#EF5338] bg-[#EF5338]/10'
+                            : locked
+                              ? 'border-white/[0.05] bg-[#181B23]/60 opacity-65 hover:opacity-85'
+                              : 'border-white/[0.08] bg-[#181B23] hover:border-white/25'
+                        }`}
+                      >
+                        <div
+                          className="h-11 rounded-lg border border-white/[0.1] mb-2 relative overflow-hidden"
+                          style={{
+                            background: bg.preview,
+                            backgroundSize: bg.id === 'grid' ? '14px 14px' : undefined,
+                          }}
+                        >
+                          {locked && (
+                            <span className="absolute top-1 right-1 w-4 h-4 rounded-full bg-black/75 text-[#CBD2DF] flex items-center justify-center">
+                              <Lock className="w-2.5 h-2.5" />
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs font-semibold text-white">{bg.label}</div>
+                        <div className="text-[10px] text-[#8B93A7] mt-0.5">{bg.desc}</div>
                       </button>
                     );
                   })}
