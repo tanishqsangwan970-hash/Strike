@@ -8,12 +8,15 @@ import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
+  ActivityKind,
   ALLOWED_FRAMES,
   ALLOWED_GRADIENTS,
   ALLOWED_NAME_COLORS,
   BANNER_COLORS,
   buildOfficialServerSummary,
+  BUILT_IN_BOTS,
   ChannelRecord,
+  EventLocationType,
   FlarePlan,
   FriendshipRecord,
   GiveawayRecord,
@@ -25,12 +28,15 @@ import {
   QuestRecord,
   sanitizePublicUser,
   saveDatabase,
+  ServerBotRecord,
+  ServerEventRecord,
   ServerRecord,
   ShopItemCategory,
   ShopItemRecord,
   UPLOADS_DIR,
   UserRecord,
   UserStatus,
+  WebhookRecord,
   generateInviteCode,
   generateTag,
   getDmThreadId,
@@ -387,6 +393,9 @@ function buildUserBootstrap(user: UserRecord) {
     quests: Object.values(db.quests || {}),
     questProgress: Object.values(db.questProgress || {}).filter((p) => p.userId === user.id),
     giveaways: Object.values(db.giveaways || {}),
+    events: Object.values(db.events || {}).filter((ev) =>
+      servers.some((s) => s.id === ev.serverId),
+    ),
   };
 }
 
@@ -874,6 +883,47 @@ app.patch('/api/profile', requireAuth, (req: AuthedRequest, res) => {
     if (allowed.includes(body.status)) {
       user.status = body.status;
     }
+  }
+
+  if (body.activity !== undefined) {
+    if (body.activity === null) {
+      user.activity = null;
+    } else if (typeof body.activity === 'object' && body.activity) {
+      const act = body.activity as Record<string, unknown>;
+      const name = String(act.name || '').trim().slice(0, 64);
+      const validKinds: ActivityKind[] = ['playing', 'streaming', 'listening', 'watching'];
+      const kind = validKinds.includes(act.kind as ActivityKind)
+        ? (act.kind as ActivityKind)
+        : 'playing';
+      if (!name) {
+        user.activity = null;
+      } else {
+        user.activity = {
+          name,
+          kind,
+          details: act.details ? String(act.details).trim().slice(0, 64) : undefined,
+          state: act.state ? String(act.state).trim().slice(0, 64) : undefined,
+          startedAt:
+            user.activity && user.activity.name.toLowerCase() === name.toLowerCase()
+              ? user.activity.startedAt
+              : new Date().toISOString(),
+        };
+      }
+    }
+  }
+
+  if (body.gameCollection !== undefined && Array.isArray(body.gameCollection)) {
+    const cleanedGames: string[] = [];
+    const seen = new Set<string>();
+    for (const entry of body.gameCollection) {
+      const g = String(entry || '').trim().slice(0, 48);
+      if (g && !seen.has(g.toLowerCase())) {
+        seen.add(g.toLowerCase());
+        cleanedGames.push(g);
+      }
+      if (cleanedGames.length >= 6) break;
+    }
+    user.gameCollection = cleanedGames;
   }
 
   if (body.completeProfile === true) {
@@ -1795,6 +1845,15 @@ app.post('/api/messages/:scopeType/:targetId', requireAuth, (req: AuthedRequest,
   saveDatabase(db);
 
   broadcastToUsers(notifyUsers, { type: 'message:created', message: msg });
+
+  // Run enabled server bots when user sends a command in a server channel
+  if (scopeType === 'channel' && content) {
+    const found = findServerByChannel(targetId);
+    if (found) {
+      maybeRunServerBots(found.server, targetId, user, content, notifyUsers);
+    }
+  }
+
   res.status(201).json({ message: msg });
 });
 
@@ -2457,6 +2516,668 @@ app.post('/api/owner/sparks/grant', requireAuth, requireOwner, (req: AuthedReque
   broadcastToUsers([target.id], { type: 'economy:sparks', sparks: target.sparks });
   broadcastToAll({ type: 'user:updated', user: publicUser });
   res.json({ user: publicUser, sparks: target.sparks });
+});
+
+// ==================== Bots, Webhooks & Server Events ====================
+
+function canManageServerByRole(server: ServerRecord, userId: string): boolean {
+  if (server.ownerId === userId) return true;
+  const member = server.members.find((m) => m.userId === userId);
+  if (!member) return false;
+  if (member.role === 'admin' || member.role === 'owner') return true;
+  return (member.roleIds || []).some(
+    (rid) => (server.roles || []).find((r) => r.id === rid)?.permissions.administrator,
+  );
+}
+
+function buildPublicWebhook(req: Request | null, wh: WebhookRecord, includeSecret: boolean) {
+  const proto = req ? (isHttpsRequest(req) ? 'https' : 'http') : 'https';
+  const host = req
+    ? String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost:3000').split(',')[0].trim()
+    : '';
+  const url = includeSecret && host ? `${proto}://${host}/api/webhooks/${wh.id}/${wh.token}` : undefined;
+  return {
+    id: wh.id,
+    serverId: wh.serverId,
+    channelId: wh.channelId,
+    name: wh.name,
+    avatarUrl: wh.avatarUrl,
+    createdBy: wh.createdBy,
+    createdAt: wh.createdAt,
+    lastUsedAt: wh.lastUsedAt,
+    ...(includeSecret ? { token: wh.token, url } : {}),
+  };
+}
+
+function postBotMessage(
+  server: ServerRecord,
+  channelId: string,
+  bot: { name: string; color?: string; avatarUrl?: string; webhookId?: string },
+  content: string,
+  notifyUsers?: string[],
+): MessageRecord {
+  const msg: MessageRecord = {
+    id: crypto.randomUUID(),
+    scopeType: 'channel',
+    targetId: channelId,
+    authorId: `bot:${bot.name.toLowerCase().replace(/[^a-z0-9]/g, '') || 'strike'}`,
+    content: content.slice(0, 2000),
+    reactions: [],
+    pinned: false,
+    isBot: true,
+    botName: bot.name.slice(0, 40),
+    botColor: bot.color || '#EF5338',
+    botAvatar: bot.avatarUrl,
+    webhookId: bot.webhookId,
+    createdAt: new Date().toISOString(),
+  };
+  const key = messageBucketKey('channel', channelId);
+  if (!db.messages[key]) db.messages[key] = [];
+  db.messages[key].push(msg);
+  if (db.messages[key].length > 500) {
+    db.messages[key] = db.messages[key].slice(-500);
+  }
+  saveDatabase(db);
+  broadcastToUsers(
+    notifyUsers || server.members.map((m) => m.userId),
+    { type: 'message:created', message: msg },
+  );
+  return msg;
+}
+
+function maybeRunServerBots(
+  server: ServerRecord,
+  channelId: string,
+  author: UserRecord,
+  content: string,
+  notifyUsers: string[],
+): void {
+  const serverBots = Object.values(db.bots || {}).filter(
+    (b) => b.serverId === server.id && b.enabled,
+  );
+  if (serverBots.length === 0) return;
+
+  const trimmed = content.trim();
+  const findByDir = (dirId: string) =>
+    serverBots.find((b) => b.directoryBotId === dirId);
+
+  const strikeBot = findByDir('strikebot');
+  const welcomeBot = findByDir('welcomebot');
+  const gameBot = findByDir('gamebot');
+  const alertBot = findByDir('alertbot');
+
+  const firstSpace = trimmed.indexOf(' ');
+  const cmdRaw = (firstSpace === -1 ? trimmed : trimmed.slice(0, firstSpace)).toLowerCase();
+  const arg = firstSpace === -1 ? '' : trimmed.slice(firstSpace + 1).trim();
+
+  // Built-in commands
+  if (cmdRaw === '/help') {
+    const lines = ['Available bot commands in this server:'];
+    for (const bot of serverBots) {
+      if (bot.isBuiltIn && bot.directoryBotId) {
+        const def = BUILT_IN_BOTS.find((d) => d.id === bot.directoryBotId);
+        if (def) {
+          lines.push(`• ${def.name}: ${def.commands.map((c) => c.cmd).join(', ')}`);
+        }
+      } else {
+        lines.push(`• ${bot.name}: ${bot.prefix}ping, ${bot.prefix}about`);
+      }
+    }
+    const responder = strikeBot || serverBots[0];
+    postBotMessage(server, channelId, { name: responder.name, color: responder.avatarColor, avatarUrl: responder.avatarUrl }, lines.join('\n'), notifyUsers);
+    return;
+  }
+
+  if (strikeBot) {
+    if (cmdRaw === '/ping') {
+      const ms = Math.max(8, Math.floor(Math.random() * 28) + 12);
+      postBotMessage(server, channelId, { name: strikeBot.name, color: strikeBot.avatarColor, avatarUrl: strikeBot.avatarUrl }, `Pong! 🏓 Latency: ${ms}ms`, notifyUsers);
+      return;
+    }
+    if (cmdRaw === '/roll') {
+      const max = Math.max(2, Math.min(10000, Number(arg) || 6));
+      const rolled = crypto.randomInt(1, max + 1);
+      postBotMessage(server, channelId, { name: strikeBot.name, color: strikeBot.avatarColor, avatarUrl: strikeBot.avatarUrl }, `🎲 ${author.displayName} rolled **${rolled}** (1–${max})`, notifyUsers);
+      return;
+    }
+    if (cmdRaw === '/coinflip') {
+      const result = crypto.randomInt(0, 2) === 0 ? 'Heads' : 'Tails';
+      postBotMessage(server, channelId, { name: strikeBot.name, color: strikeBot.avatarColor, avatarUrl: strikeBot.avatarUrl }, `🪙 ${author.displayName} flipped **${result}**!`, notifyUsers);
+      return;
+    }
+    if (cmdRaw === '/serverinfo') {
+      const textCount = server.channels.filter((c) => c.type === 'text').length;
+      const voiceCount = server.channels.filter((c) => c.type === 'voice').length;
+      postBotMessage(
+        server,
+        channelId,
+        { name: strikeBot.name, color: strikeBot.avatarColor, avatarUrl: strikeBot.avatarUrl },
+        `Server: ${server.name}\nMembers: ${server.members.length} · Text channels: ${textCount} · Voice rooms: ${voiceCount} · Boosts: ${server.boosts || 0}`,
+        notifyUsers,
+      );
+      return;
+    }
+    if (cmdRaw === '/poll') {
+      const question = arg || 'Quick poll — react below!';
+      const pollMsg = postBotMessage(
+        server,
+        channelId,
+        { name: strikeBot.name, color: strikeBot.avatarColor, avatarUrl: strikeBot.avatarUrl },
+        `📊 POLL by ${author.displayName}: ${question}\nReact with 👍 or 👎 below.`,
+        notifyUsers,
+      );
+      pollMsg.reactions = [
+        { emoji: '👍', userIds: [] },
+        { emoji: '👎', userIds: [] },
+      ];
+      saveDatabase(db);
+      broadcastToUsers(notifyUsers, { type: 'message:updated', message: pollMsg });
+      return;
+    }
+  }
+
+  if (welcomeBot) {
+    if (cmdRaw === '/welcome') {
+      postBotMessage(
+        server,
+        channelId,
+        { name: welcomeBot.name, color: welcomeBot.avatarColor, avatarUrl: welcomeBot.avatarUrl },
+        `👋 Welcome to ${server.name}! ${server.description || 'Say hello and enjoy your stay!'}`,
+        notifyUsers,
+      );
+      return;
+    }
+    if (cmdRaw === '/rules') {
+      postBotMessage(
+        server,
+        channelId,
+        { name: welcomeBot.name, color: welcomeBot.avatarColor, avatarUrl: welcomeBot.avatarUrl },
+        `📜 ${server.name} Guidelines:\n1. Be respectful to everyone.\n2. Keep spam and scams out.\n3. Use the right channels and have fun!`,
+        notifyUsers,
+      );
+      return;
+    }
+  }
+
+  if (gameBot) {
+    if (cmdRaw === '/8ball') {
+      const answers = [
+        'It is certain.',
+        'Without a doubt.',
+        'Looks very good!',
+        'Ask again later.',
+        'Hard to tell right now.',
+        'My sources say no.',
+        'Very doubtful.',
+        'Absolutely yes!',
+      ];
+      const pick = answers[crypto.randomInt(0, answers.length)];
+      postBotMessage(
+        server,
+        channelId,
+        { name: gameBot.name, color: gameBot.avatarColor, avatarUrl: gameBot.avatarUrl },
+        `🎱 ${arg ? `"${arg}" → ` : ''}${pick}`,
+        notifyUsers,
+      );
+      return;
+    }
+    if (cmdRaw === '/choose') {
+      const opts = arg.split('|').map((s) => s.trim()).filter(Boolean);
+      if (opts.length >= 2) {
+        const pick = opts[crypto.randomInt(0, opts.length)];
+        postBotMessage(server, channelId, { name: gameBot.name, color: gameBot.avatarColor, avatarUrl: gameBot.avatarUrl }, `🎯 I choose: ${pick}`, notifyUsers);
+      } else {
+        postBotMessage(server, channelId, { name: gameBot.name, color: gameBot.avatarColor, avatarUrl: gameBot.avatarUrl }, `Usage: /choose Option A | Option B | Option C`, notifyUsers);
+      }
+      return;
+    }
+    if (cmdRaw === '/team') {
+      const players = arg.split(',').map((s) => s.trim()).filter(Boolean);
+      if (players.length < 2) {
+        postBotMessage(server, channelId, { name: gameBot.name, color: gameBot.avatarColor, avatarUrl: gameBot.avatarUrl }, `Usage: /team Alice, Bob, Sam, Kai`, notifyUsers);
+      } else {
+        const shuffled = [...players];
+        for (let i = shuffled.length - 1; i > 0; i--) {
+          const j = crypto.randomInt(0, i + 1);
+          [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+        }
+        const mid = Math.ceil(shuffled.length / 2);
+        postBotMessage(
+          server,
+          channelId,
+          { name: gameBot.name, color: gameBot.avatarColor, avatarUrl: gameBot.avatarUrl },
+          `⚔️ Teams ready!\nTeam A: ${shuffled.slice(0, mid).join(', ')}\nTeam B: ${shuffled.slice(mid).join(', ')}`,
+          notifyUsers,
+        );
+      }
+      return;
+    }
+  }
+
+  if (alertBot) {
+    if (cmdRaw === '/announce') {
+      if (arg) {
+        postBotMessage(
+          server,
+          channelId,
+          { name: alertBot.name, color: alertBot.avatarColor, avatarUrl: alertBot.avatarUrl },
+          `📢 ANNOUNCEMENT from ${author.displayName}:\n${arg}`,
+          notifyUsers,
+        );
+      }
+      return;
+    }
+    if (cmdRaw === '/events') {
+      const upcoming = Object.values(db.events || {})
+        .filter((e) => e.serverId === server.id)
+        .sort((a, b) => new Date(a.startsAt).getTime() - new Date(b.startsAt).getTime())
+        .slice(0, 5);
+      const reply = upcoming.length
+        ? `📅 Upcoming events in ${server.name}:\n${upcoming
+            .map((e) => `• ${e.title} — ${new Date(e.startsAt).toLocaleString()} (${e.interestedUserIds.length} interested)`)
+            .join('\n')}`
+        : `📅 No upcoming events in ${server.name} yet. Create one from the server menu!`;
+      postBotMessage(server, channelId, { name: alertBot.name, color: alertBot.avatarColor, avatarUrl: alertBot.avatarUrl }, reply, notifyUsers);
+      return;
+    }
+  }
+
+  // Custom bots respond to their configured prefix + ping/about
+  for (const bot of serverBots) {
+    if (bot.isBuiltIn) continue;
+    const prefix = (bot.prefix || '!').toLowerCase();
+    if (cmdRaw === `${prefix}ping`) {
+      postBotMessage(server, channelId, { name: bot.name, color: bot.avatarColor, avatarUrl: bot.avatarUrl }, `Online and ready! (${bot.name})`, notifyUsers);
+      return;
+    }
+    if (cmdRaw === `${prefix}about` || cmdRaw === `${prefix}help`) {
+      postBotMessage(
+        server,
+        channelId,
+        { name: bot.name, color: bot.avatarColor, avatarUrl: bot.avatarUrl },
+        `${bot.name}: ${bot.description || 'Custom Strike bot'}\nCommands: ${bot.prefix}ping, ${bot.prefix}about`,
+        notifyUsers,
+      );
+      return;
+    }
+  }
+}
+
+// Get integrations (webhooks + bots + directory)
+app.get('/api/servers/:serverId/integrations', requireAuth, (req: AuthedRequest, res) => {
+  const user = req.authUser!;
+  const server = db.servers[req.params.serverId];
+  if (!server || !isMember(server, user.id)) {
+    res.status(404).json({ error: 'Server not found.' });
+    return;
+  }
+  const canManage = canManageServerByRole(server, user.id);
+  const webhooks = Object.values(db.webhooks || {})
+    .filter((w) => w.serverId === server.id)
+    .map((w) => buildPublicWebhook(req, w, canManage));
+  const bots = Object.values(db.bots || {}).filter((b) => b.serverId === server.id);
+  res.json({ webhooks, bots, botDirectory: BUILT_IN_BOTS, canManage });
+});
+
+// Create webhook
+app.post('/api/servers/:serverId/webhooks', requireAuth, (req: AuthedRequest, res) => {
+  const user = req.authUser!;
+  const server = db.servers[req.params.serverId];
+  if (!server || !canManageServerByRole(server, user.id)) {
+    res.status(403).json({ error: 'Only server admins can manage webhooks.' });
+    return;
+  }
+  const name = String(req.body?.name || '').trim().slice(0, 48);
+  const channelId = String(req.body?.channelId || '').trim();
+  const avatarUrlRaw = req.body?.avatarUrl;
+  const avatarUrl =
+    avatarUrlRaw && (isSafeHttpUrl(avatarUrlRaw) || isValidImageUrl(avatarUrlRaw))
+      ? String(avatarUrlRaw).trim()
+      : undefined;
+  const channel = server.channels.find((c) => c.id === channelId && c.type === 'text');
+  if (!name || !channel) {
+    res.status(400).json({ error: 'Provide a webhook name and a valid text channel.' });
+    return;
+  }
+  if (!db.webhooks) db.webhooks = {};
+  const wh: WebhookRecord = {
+    id: crypto.randomUUID(),
+    serverId: server.id,
+    channelId: channel.id,
+    name,
+    avatarUrl,
+    token: crypto.randomBytes(24).toString('base64url'),
+    createdBy: user.id,
+    createdAt: new Date().toISOString(),
+  };
+  db.webhooks[wh.id] = wh;
+  saveDatabase(db);
+  res.status(201).json({ webhook: buildPublicWebhook(req, wh, true) });
+});
+
+// Delete webhook
+app.delete('/api/servers/:serverId/webhooks/:webhookId', requireAuth, (req: AuthedRequest, res) => {
+  const user = req.authUser!;
+  const server = db.servers[req.params.serverId];
+  if (!server || !canManageServerByRole(server, user.id)) {
+    res.status(403).json({ error: 'Only server admins can manage webhooks.' });
+    return;
+  }
+  const wh = (db.webhooks || {})[req.params.webhookId];
+  if (!wh || wh.serverId !== server.id) {
+    res.status(404).json({ error: 'Webhook not found.' });
+    return;
+  }
+  delete db.webhooks![wh.id];
+  saveDatabase(db);
+  res.json({ ok: true });
+});
+
+// Test webhook send (authenticated admin)
+app.post('/api/servers/:serverId/webhooks/:webhookId/test', requireAuth, (req: AuthedRequest, res) => {
+  const user = req.authUser!;
+  const server = db.servers[req.params.serverId];
+  if (!server || !canManageServerByRole(server, user.id)) {
+    res.status(403).json({ error: 'Only server admins can test webhooks.' });
+    return;
+  }
+  const wh = (db.webhooks || {})[req.params.webhookId];
+  if (!wh || wh.serverId !== server.id) {
+    res.status(404).json({ error: 'Webhook not found.' });
+    return;
+  }
+  const content = String(req.body?.content || `Webhook "${wh.name}" is connected and working!`).trim().slice(0, 1500);
+  wh.lastUsedAt = new Date().toISOString();
+  const msg = postBotMessage(server, wh.channelId, {
+    name: wh.name,
+    color: '#3B82F6',
+    avatarUrl: wh.avatarUrl,
+    webhookId: wh.id,
+  }, content);
+  res.status(201).json({ message: msg, webhook: buildPublicWebhook(req, wh, true) });
+});
+
+// Public incoming webhook receiver (secret token validated with timingSafeEqual)
+const webhookRateMap = new Map<string, number[]>();
+app.post('/api/webhooks/:webhookId/:token', (req, res) => {
+  const wh = (db.webhooks || {})[req.params.webhookId];
+  if (!wh) {
+    res.status(404).json({ error: 'Webhook not found.' });
+    return;
+  }
+  const provided = Buffer.from(String(req.params.token || ''), 'utf8');
+  const expected = Buffer.from(wh.token, 'utf8');
+  if (provided.length !== expected.length || !crypto.timingSafeEqual(provided, expected)) {
+    res.status(401).json({ error: 'Invalid webhook token.' });
+    return;
+  }
+  const server = db.servers[wh.serverId];
+  if (!server) {
+    res.status(404).json({ error: 'Server no longer exists.' });
+    return;
+  }
+
+  // Simple per-webhook rate limit (max 20 msgs / 60s)
+  const now = Date.now();
+  const recent = (webhookRateMap.get(wh.id) || []).filter((ts) => now - ts < 60_000);
+  if (recent.length >= 20) {
+    res.status(429).json({ error: 'Webhook rate limit exceeded. Try again shortly.' });
+    return;
+  }
+  recent.push(now);
+  webhookRateMap.set(wh.id, recent);
+
+  const content = String(req.body?.content || '').trim().slice(0, 2000);
+  if (!content) {
+    res.status(400).json({ error: 'Webhook payload requires a non-empty content field.' });
+    return;
+  }
+  const displayName = String(req.body?.username || wh.name).trim().slice(0, 48) || wh.name;
+  const rawAvatar = req.body?.avatarUrl || req.body?.avatar_url;
+  const avatarUrl = isSafeHttpUrl(rawAvatar) ? String(rawAvatar).trim() : wh.avatarUrl;
+
+  wh.lastUsedAt = new Date().toISOString();
+  const msg = postBotMessage(server, wh.channelId, {
+    name: displayName,
+    color: '#3B82F6',
+    avatarUrl,
+    webhookId: wh.id,
+  }, content);
+  res.status(201).json({ ok: true, messageId: msg.id });
+});
+
+// Add built-in or custom bot to server
+app.post('/api/servers/:serverId/bots', requireAuth, (req: AuthedRequest, res) => {
+  const user = req.authUser!;
+  const server = db.servers[req.params.serverId];
+  if (!server || !canManageServerByRole(server, user.id)) {
+    res.status(403).json({ error: 'Only server admins can add bots.' });
+    return;
+  }
+  if (!db.bots) db.bots = {};
+
+  const directoryBotId = typeof req.body?.directoryBotId === 'string' ? req.body.directoryBotId.trim() : '';
+  if (directoryBotId) {
+    const def = BUILT_IN_BOTS.find((b) => b.id === directoryBotId);
+    if (!def) {
+      res.status(404).json({ error: 'Bot not found in App Directory.' });
+      return;
+    }
+    const existing = Object.values(db.bots).find(
+      (b) => b.serverId === server.id && b.directoryBotId === def.id,
+    );
+    if (existing) {
+      res.json({ bot: existing });
+      return;
+    }
+    const bot: ServerBotRecord = {
+      id: crypto.randomUUID(),
+      serverId: server.id,
+      directoryBotId: def.id,
+      name: def.name,
+      description: def.description,
+      prefix: def.prefix,
+      avatarColor: def.avatarColor,
+      isBuiltIn: true,
+      enabled: true,
+      createdBy: user.id,
+      createdAt: new Date().toISOString(),
+    };
+    db.bots[bot.id] = bot;
+    saveDatabase(db);
+    res.status(201).json({ bot });
+    return;
+  }
+
+  const name = String(req.body?.name || '').trim().slice(0, 32);
+  const description = String(req.body?.description || '').trim().slice(0, 140);
+  const prefix = String(req.body?.prefix || '!').trim().slice(0, 3) || '!';
+  const avatarColor = HEX_COLOR_RE.test(String(req.body?.avatarColor || ''))
+    ? String(req.body.avatarColor)
+    : '#EF5338';
+  if (!name) {
+    res.status(400).json({ error: 'Enter a bot name.' });
+    return;
+  }
+  const bot: ServerBotRecord = {
+    id: crypto.randomUUID(),
+    serverId: server.id,
+    name,
+    description,
+    prefix,
+    avatarColor,
+    isBuiltIn: false,
+    enabled: true,
+    createdBy: user.id,
+    createdAt: new Date().toISOString(),
+  };
+  db.bots[bot.id] = bot;
+  saveDatabase(db);
+  res.status(201).json({ bot });
+});
+
+app.patch('/api/servers/:serverId/bots/:botId', requireAuth, (req: AuthedRequest, res) => {
+  const user = req.authUser!;
+  const server = db.servers[req.params.serverId];
+  if (!server || !canManageServerByRole(server, user.id)) {
+    res.status(403).json({ error: 'Only server admins can update bots.' });
+    return;
+  }
+  const bot = (db.bots || {})[req.params.botId];
+  if (!bot || bot.serverId !== server.id) {
+    res.status(404).json({ error: 'Bot not found.' });
+    return;
+  }
+  if (typeof req.body?.enabled === 'boolean') bot.enabled = req.body.enabled;
+  if (typeof req.body?.name === 'string' && req.body.name.trim()) {
+    bot.name = req.body.name.trim().slice(0, 32);
+  }
+  if (typeof req.body?.prefix === 'string' && req.body.prefix.trim()) {
+    bot.prefix = req.body.prefix.trim().slice(0, 3);
+  }
+  saveDatabase(db);
+  res.json({ bot });
+});
+
+app.delete('/api/servers/:serverId/bots/:botId', requireAuth, (req: AuthedRequest, res) => {
+  const user = req.authUser!;
+  const server = db.servers[req.params.serverId];
+  if (!server || !canManageServerByRole(server, user.id)) {
+    res.status(403).json({ error: 'Only server admins can remove bots.' });
+    return;
+  }
+  const bot = (db.bots || {})[req.params.botId];
+  if (!bot || bot.serverId !== server.id) {
+    res.status(404).json({ error: 'Bot not found.' });
+    return;
+  }
+  delete db.bots![bot.id];
+  saveDatabase(db);
+  res.json({ ok: true });
+});
+
+// Server Events
+app.get('/api/servers/:serverId/events', requireAuth, (req: AuthedRequest, res) => {
+  const user = req.authUser!;
+  const server = db.servers[req.params.serverId];
+  if (!server || !isMember(server, user.id)) {
+    res.status(404).json({ error: 'Server not found.' });
+    return;
+  }
+  const events = Object.values(db.events || {})
+    .filter((e) => e.serverId === server.id)
+    .sort((a, b) => new Date(a.startsAt).getTime() - new Date(b.startsAt).getTime());
+  res.json({ events });
+});
+
+app.post('/api/servers/:serverId/events', requireAuth, (req: AuthedRequest, res) => {
+  const user = req.authUser!;
+  const server = db.servers[req.params.serverId];
+  if (!server || !isMember(server, user.id)) {
+    res.status(404).json({ error: 'Server not found.' });
+    return;
+  }
+  const title = String(req.body?.title || '').trim().slice(0, 80);
+  const description = String(req.body?.description || '').trim().slice(0, 500);
+  const locationType: EventLocationType =
+    req.body?.locationType === 'text' || req.body?.locationType === 'external'
+      ? req.body.locationType
+      : 'voice';
+  const channelId =
+    locationType !== 'external' && typeof req.body?.channelId === 'string'
+      ? req.body.channelId
+      : undefined;
+  const externalLocation =
+    locationType === 'external'
+      ? String(req.body?.externalLocation || '').trim().slice(0, 160)
+      : undefined;
+  const startsAtDate = new Date(String(req.body?.startsAt || ''));
+  if (!title || Number.isNaN(startsAtDate.getTime())) {
+    res.status(400).json({ error: 'Provide an event title and valid start date/time.' });
+    return;
+  }
+  if (locationType === 'external' && !externalLocation) {
+    res.status(400).json({ error: 'Provide a location or link for this event.' });
+    return;
+  }
+  if (
+    locationType === 'external' &&
+    externalLocation &&
+    /^https?:\/\//i.test(externalLocation) &&
+    !isSafeHttpUrl(externalLocation)
+  ) {
+    res.status(400).json({ error: 'External event link must be a valid http or https URL.' });
+    return;
+  }
+  const endsAtRaw = req.body?.endsAt ? new Date(String(req.body.endsAt)) : null;
+  const endsAt = endsAtRaw && !Number.isNaN(endsAtRaw.getTime()) ? endsAtRaw.toISOString() : undefined;
+  const coverColor = HEX_COLOR_RE.test(String(req.body?.coverColor || ''))
+    ? String(req.body.coverColor)
+    : '#EF5338';
+
+  if (!db.events) db.events = {};
+  const event: ServerEventRecord = {
+    id: crypto.randomUUID(),
+    serverId: server.id,
+    title,
+    description,
+    locationType,
+    channelId,
+    externalLocation,
+    startsAt: startsAtDate.toISOString(),
+    endsAt,
+    coverColor,
+    interestedUserIds: [user.id],
+    createdBy: user.id,
+    createdAt: new Date().toISOString(),
+  };
+  db.events[event.id] = event;
+  saveDatabase(db);
+  broadcastToServer(server.id, { type: 'event:updated', event });
+  res.status(201).json({ event });
+});
+
+app.post('/api/servers/:serverId/events/:eventId/interested', requireAuth, (req: AuthedRequest, res) => {
+  const user = req.authUser!;
+  const server = db.servers[req.params.serverId];
+  if (!server || !isMember(server, user.id)) {
+    res.status(404).json({ error: 'Server not found.' });
+    return;
+  }
+  const event = (db.events || {})[req.params.eventId];
+  if (!event || event.serverId !== server.id) {
+    res.status(404).json({ error: 'Event not found.' });
+    return;
+  }
+  const set = new Set(event.interestedUserIds || []);
+  if (set.has(user.id)) set.delete(user.id);
+  else set.add(user.id);
+  event.interestedUserIds = Array.from(set);
+  saveDatabase(db);
+  broadcastToServer(server.id, { type: 'event:updated', event });
+  res.json({ event });
+});
+
+app.delete('/api/servers/:serverId/events/:eventId', requireAuth, (req: AuthedRequest, res) => {
+  const user = req.authUser!;
+  const server = db.servers[req.params.serverId];
+  if (!server || !isMember(server, user.id)) {
+    res.status(404).json({ error: 'Server not found.' });
+    return;
+  }
+  const event = (db.events || {})[req.params.eventId];
+  if (!event || event.serverId !== server.id) {
+    res.status(404).json({ error: 'Event not found.' });
+    return;
+  }
+  if (event.createdBy !== user.id && !canManageServerByRole(server, user.id)) {
+    res.status(403).json({ error: 'Only the event host or server admins can delete this event.' });
+    return;
+  }
+  delete db.events![event.id];
+  saveDatabase(db);
+  broadcastToServer(server.id, { type: 'event:deleted', serverId: server.id, eventId: event.id });
+  res.json({ ok: true });
 });
 
 const server = http.createServer(app);

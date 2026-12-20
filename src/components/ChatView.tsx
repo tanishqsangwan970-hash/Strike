@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AtSign,
+  Bot,
   Check,
   Edit3,
   Hash,
@@ -13,6 +14,7 @@ import {
   Send,
   Smile,
   Trash2,
+  UserCircle,
   Users,
   Video,
   X,
@@ -495,15 +497,19 @@ export function ChatView({
             <button
               type="button"
               onClick={onToggleMemberList}
-              title="Toggle member list"
-              aria-label="Toggle member list"
+              title={scopeType === 'dm' ? 'Toggle user profile' : 'Toggle member list'}
+              aria-label={scopeType === 'dm' ? 'Toggle user profile' : 'Toggle member list'}
               className={`w-8 h-8 rounded-md flex items-center justify-center transition-colors ${
                 memberListOpen
                   ? 'bg-white/[0.1] text-white'
                   : 'text-[#8B93A7] hover:text-white hover:bg-white/[0.06]'
               }`}
             >
-              <Users className="w-4 h-4" />
+              {scopeType === 'dm' ? (
+                <UserCircle className="w-4 h-4" />
+              ) : (
+                <Users className="w-4 h-4" />
+              )}
             </button>
           )}
         </div>
@@ -571,16 +577,23 @@ export function ChatView({
         ) : (
           displayedMessages.map((msg, idx) => {
             const prev = displayedMessages[idx - 1];
-            const author = users[msg.authorId] || (msg.authorId === myUser.id ? myUser : undefined);
-            const authorName = author?.displayName || 'Strike Member';
+            const isBotMsg = Boolean(msg.isBot);
+            const author = isBotMsg
+              ? undefined
+              : users[msg.authorId] || (msg.authorId === myUser.id ? myUser : undefined);
+            const authorName = isBotMsg
+              ? msg.botName || 'Strike Bot'
+              : author?.displayName || 'Strike Member';
             const sameAuthorRecent =
               !msg.replyToId &&
+              !isBotMsg &&
               prev &&
+              !prev.isBot &&
               prev.authorId === msg.authorId &&
               new Date(msg.createdAt).getTime() - new Date(prev.createdAt).getTime() < 5 * 60 * 1000;
             const replyTarget = msg.replyToId ? messages.find((m) => m.id === msg.replyToId) : undefined;
             const replyAuthor = replyTarget ? users[replyTarget.authorId] : undefined;
-            const isOwn = msg.authorId === myUser.id;
+            const isOwn = !isBotMsg && msg.authorId === myUser.id;
             const isEditing = editingId === msg.id;
             const pingsMe = isMessageMentioningMe(msg, myUser, presence[myUser.id] || myUser.status);
 
@@ -719,6 +732,22 @@ export function ChatView({
                     <div className="w-10 shrink-0 text-[10px] font-mono text-[#6B7488] opacity-0 group-hover:opacity-100 text-right pt-1 tabular-nums select-none">
                       {formatTime(msg.createdAt, prefs)}
                     </div>
+                  ) : isBotMsg ? (
+                    msg.botAvatar ? (
+                      <img
+                        src={msg.botAvatar}
+                        alt={authorName}
+                        referrerPolicy="no-referrer"
+                        className="w-10 h-10 rounded-full object-cover shrink-0 mt-0.5 border border-white/[0.1]"
+                      />
+                    ) : (
+                      <div
+                        className="w-10 h-10 rounded-full shrink-0 mt-0.5 flex items-center justify-center text-white shadow"
+                        style={{ backgroundColor: msg.botColor || '#EF5338' }}
+                      >
+                        <Bot className="w-5 h-5" />
+                      </div>
+                    )
                   ) : (
                     <button
                       type="button"
@@ -737,14 +766,31 @@ export function ChatView({
                   <div className="min-w-0 flex-1">
                     {!isCompact && !sameAuthorRecent && (
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <button
-                          type="button"
-                          onClick={() => author && onOpenUserProfile(author)}
-                          className={`text-[15px] font-semibold hover:underline leading-tight ${getNameColorClass(author?.nameColor)}`}
-                        >
-                          {authorName}
-                        </button>
-                        <FlareBadge plan={author?.plan} size="xs" />
+                        {isBotMsg ? (
+                          <>
+                            <span className="text-[15px] font-semibold text-white leading-tight">
+                              {authorName}
+                            </span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider text-white ${
+                                msg.webhookId ? 'bg-[#3B82F6]' : 'bg-[#5865F2]'
+                              }`}
+                            >
+                              {msg.webhookId ? 'WEBHOOK' : 'BOT'}
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => author && onOpenUserProfile(author)}
+                              className={`text-[15px] font-semibold hover:underline leading-tight ${getNameColorClass(author?.nameColor)}`}
+                            >
+                              {authorName}
+                            </button>
+                            <FlareBadge plan={author?.plan} size="xs" />
+                          </>
+                        )}
                         <span className="text-[11px] font-mono text-[#6B7488] tabular-nums ml-0.5">
                           {formatFullTimestamp(msg.createdAt, prefs)}
                         </span>

@@ -21,9 +21,21 @@ export interface PublicUser {
   boostedServerIds: string[];
   ownedItemIds?: string[];
   profileBadge?: string;
+  activity?: UserActivity | null;
+  gameCollection?: string[];
   isOwner?: boolean;
   profileCompleted: boolean;
   createdAt: string;
+}
+
+export type ActivityKind = 'playing' | 'streaming' | 'listening' | 'watching';
+
+export interface UserActivity {
+  name: string;
+  kind: ActivityKind;
+  details?: string;
+  state?: string;
+  startedAt: string;
 }
 
 export interface AuthUser extends PublicUser {
@@ -146,6 +158,11 @@ export interface Message {
   reactions: MessageReaction[];
   pinned?: boolean;
   editedAt?: string;
+  isBot?: boolean;
+  botName?: string;
+  botAvatar?: string;
+  botColor?: string;
+  webhookId?: string;
   createdAt: string;
 }
 
@@ -241,6 +258,99 @@ export interface Giveaway {
   createdAt: string;
 }
 
+export interface ServerWebhook {
+  id: string;
+  serverId: string;
+  channelId: string;
+  name: string;
+  avatarUrl?: string;
+  token?: string;
+  url?: string;
+  createdBy: string;
+  createdAt: string;
+  lastUsedAt?: string;
+}
+
+export interface ServerBot {
+  id: string;
+  serverId: string;
+  directoryBotId?: string;
+  name: string;
+  description: string;
+  prefix: string;
+  avatarColor: string;
+  avatarUrl?: string;
+  isBuiltIn: boolean;
+  enabled: boolean;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface BuiltInBotDef {
+  id: string;
+  name: string;
+  description: string;
+  category: string;
+  prefix: string;
+  avatarColor: string;
+  commands: Array<{ cmd: string; desc: string }>;
+}
+
+export type EventLocationType = 'voice' | 'text' | 'external';
+
+export interface ServerEvent {
+  id: string;
+  serverId: string;
+  title: string;
+  description: string;
+  locationType: EventLocationType;
+  channelId?: string;
+  externalLocation?: string;
+  startsAt: string;
+  endsAt?: string;
+  coverColor: string;
+  interestedUserIds: string[];
+  createdBy: string;
+  createdAt: string;
+}
+
+export const POPULAR_GAMES: Array<{ name: string; color: string; short: string }> = [
+  { name: 'Roblox', color: '#E11D48', short: 'RB' },
+  { name: 'Minecraft', color: '#16A34A', short: 'MC' },
+  { name: 'Valorant', color: '#EF4444', short: 'VL' },
+  { name: 'GTA V', color: '#22C55E', short: 'V' },
+  { name: 'Fortnite', color: '#3B82F6', short: 'FN' },
+  { name: 'CS2', color: '#F59E0B', short: 'CS' },
+  { name: 'League of Legends', color: '#0EA5E9', short: 'LoL' },
+  { name: 'Apex Legends', color: '#DC2626', short: 'AX' },
+  { name: 'Rocket League', color: '#2563EB', short: 'RL' },
+  { name: 'Among Us', color: '#EF5338', short: 'AU' },
+  { name: 'Call of Duty', color: '#64748B', short: 'CoD' },
+  { name: 'Genshin Impact', color: '#8B5CF6', short: 'GI' },
+];
+
+export function formatActivityLabel(activity?: UserActivity | null): string {
+  if (!activity?.name) return '';
+  if (activity.kind === 'streaming') return `Streaming ${activity.name}`;
+  if (activity.kind === 'listening') return `Listening to ${activity.name}`;
+  if (activity.kind === 'watching') return `Watching ${activity.name}`;
+  return `Playing ${activity.name}`;
+}
+
+export function getGameBadgeMeta(name: string): { color: string; short: string } {
+  const found = POPULAR_GAMES.find((g) => g.name.toLowerCase() === name.trim().toLowerCase());
+  if (found) return { color: found.color, short: found.short };
+  const palette = ['#EF5338', '#3B82F6', '#10B981', '#8B5CF6', '#F59E0B', '#EC4899'];
+  let hash = 0;
+  for (let i = 0; i < name.length; i++) hash = (hash * 31 + name.charCodeAt(i)) >>> 0;
+  const parts = name.trim().split(/\s+/);
+  const short =
+    parts.length >= 2
+      ? `${parts[0][0]}${parts[1][0]}`.toUpperCase()
+      : name.trim().slice(0, 2).toUpperCase();
+  return { color: palette[hash % palette.length], short: short || 'GM' };
+}
+
 export interface BootstrapPayload {
   token?: string;
   me: AuthUser;
@@ -260,6 +370,7 @@ export interface BootstrapPayload {
   quests?: Quest[];
   questProgress?: QuestProgress[];
   giveaways?: Giveaway[];
+  events?: ServerEvent[];
 }
 
 export const STRIKE_LOGO_URL = '/assets/aistudio/Orange_S_Chat_App_Icon_6f8377dd.png';

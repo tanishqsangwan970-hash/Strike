@@ -2,10 +2,12 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AtSign,
   Award,
+  Calendar,
   ChevronDown,
   Compass,
   Crown,
   Flame,
+  Gamepad2,
   Gift,
   Hash,
   HeadphoneOff,
@@ -39,7 +41,9 @@ import {
   BootstrapPayload,
   DmCallInfo,
   DMThread,
+  formatActivityLabel,
   Friendship,
+  getGameBadgeMeta,
   getNameColorClass,
   getServerBoostLevel,
   Giveaway,
@@ -51,6 +55,7 @@ import {
   Quest,
   QuestProgress,
   Server,
+  ServerEvent,
   ShopItem,
   STATUS_LABELS,
   VoiceParticipant,
@@ -58,9 +63,11 @@ import {
 import { Avatar, FlareBadge, StrikeMark } from './Avatar';
 import { CallOverlay } from './CallOverlay';
 import { ChatView } from './ChatView';
+import { DmProfilePanel } from './DmProfilePanel';
 import { FlareView } from './FlareView';
 import { FriendsView } from './FriendsView';
 import { ProfileSetupModal } from './ProfileSetupModal';
+import { ServerEventsModal } from './ServerEventsModal';
 import {
   CreateChannelModal,
   CreateOrJoinServerModal,
@@ -103,6 +110,7 @@ export function StrikeApp({
     initialData.questProgress || [],
   );
   const [giveaways, setGiveaways] = useState<Giveaway[]>(initialData.giveaways || []);
+  const [events, setEvents] = useState<ServerEvent[]>(initialData.events || []);
 
   // Navigation state
   const [activeServerId, setActiveServerId] = useState<string>(
@@ -156,6 +164,7 @@ export function StrikeApp({
   const [showInviteModal, setShowInviteModal] = useState(false);
   const [createChannelType, setCreateChannelType] = useState<'text' | 'voice' | null>(null);
   const [showServerSettings, setShowServerSettings] = useState(false);
+  const [eventsModalMode, setEventsModalMode] = useState<'list' | 'create' | null>(null);
   const [inspectedUser, setInspectedUser] = useState<PublicUser | null>(null);
   const [bioDraft, setBioDraft] = useState('');
   const [savingBio, setSavingBio] = useState(false);
@@ -300,8 +309,23 @@ export function StrikeApp({
 
       if (type === 'server:deleted' && typeof event.serverId === 'string') {
         setServers((prev) => prev.filter((s) => s.id !== event.serverId));
+        setEvents((prev) => prev.filter((ev) => ev.serverId !== event.serverId));
         setActiveServerId((cur) => (cur === event.serverId ? 'home' : cur));
         setOfficialServer((cur) => (cur && cur.id === event.serverId ? null : cur));
+        return;
+      }
+
+      if (type === 'event:updated' && event.event) {
+        const updated = event.event as ServerEvent;
+        setEvents((prev) => {
+          const exists = prev.some((e) => e.id === updated.id);
+          return exists ? prev.map((e) => (e.id === updated.id ? updated : e)) : [...prev, updated];
+        });
+        return;
+      }
+
+      if (type === 'event:deleted' && typeof event.eventId === 'string') {
+        setEvents((prev) => prev.filter((e) => e.id !== event.eventId));
         return;
       }
 
@@ -1070,6 +1094,17 @@ export function StrikeApp({
                       </span>
                       <Rocket className="w-3.5 h-3.5" />
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEventsModalMode('create');
+                        setServerMenuOpen(false);
+                      }}
+                      className="w-full px-3 py-2 rounded-lg text-left text-xs font-medium text-[#CBD2DF] hover:bg-white/[0.06] flex items-center justify-between"
+                    >
+                      <span>Create Event</span>
+                      <Calendar className="w-3.5 h-3.5" />
+                    </button>
                     {canCreateChannel && (
                       <button
                         type="button"
@@ -1109,6 +1144,36 @@ export function StrikeApp({
               </div>
 
               <div className="flex-1 overflow-y-auto strike-scroll px-2 py-3 space-y-5">
+                {(() => {
+                  const serverEvents = events.filter((ev) => ev.serverId === activeServer.id);
+                  const activeCount = serverEvents.filter((ev) => {
+                    const start = new Date(ev.startsAt).getTime();
+                    const end = ev.endsAt ? new Date(ev.endsAt).getTime() : start + 2 * 60 * 60 * 1000;
+                    return Date.now() <= end;
+                  }).length;
+                  return (
+                    <div className="pb-2 border-b border-white/[0.05]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEventsModalMode('list');
+                          setMobileNavOpen(false);
+                        }}
+                        className="w-full px-2 py-1.5 rounded-lg flex items-center justify-between text-sm text-[#CBD2DF] hover:text-white hover:bg-white/[0.05] transition-colors"
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <Calendar className="w-4 h-4 text-[#8B93A7] shrink-0" />
+                          <span className="truncate">Events</span>
+                        </span>
+                        {activeCount > 0 && (
+                          <span className="min-w-[18px] h-[18px] px-1.5 rounded-full bg-[#EF5338]/20 text-[#FFB4A3] text-[10px] font-bold flex items-center justify-center tabular-nums">
+                            {activeCount}
+                          </span>
+                        )}
+                      </button>
+                    </div>
+                  );
+                })()}
                 {channelGroups.map(([category, channels]) => (
                   <div key={category} className="space-y-0.5">
                     <div className="flex items-center justify-between px-2 pb-1">
@@ -1414,10 +1479,17 @@ export function StrikeApp({
                           />
                           <div className="min-w-0 flex-1">
                             <div className="text-sm font-medium truncate">{peer.displayName}</div>
-                            {peer.customStatus && (
-                              <div className="text-[11px] text-[#6B7488] truncate">
-                                {peer.customStatus}
+                            {peer.activity?.name ? (
+                              <div className="flex items-center gap-1 text-[11px] text-[#4ADE80] truncate">
+                                <Gamepad2 className="w-3 h-3 shrink-0" />
+                                <span className="truncate">{formatActivityLabel(peer.activity)}</span>
                               </div>
+                            ) : (
+                              peer.customStatus && (
+                                <div className="text-[11px] text-[#6B7488] truncate">
+                                  {peer.customStatus}
+                                </div>
+                              )
                             )}
                           </div>
                           {dmPings > 0 && (
@@ -1653,7 +1725,7 @@ export function StrikeApp({
           messages={activeMessages}
           loading={loadingMessages}
           canManageMessages={Boolean(canManageServer)}
-          showMemberToggle={Boolean(activeServer)}
+          showMemberToggle={Boolean(activeServer || activeDmPeer)}
           memberListOpen={memberListOpen}
           typingUserIds={activeTypingIds}
           pendingMentionHandle={pendingMentionHandle}
@@ -1709,6 +1781,28 @@ export function StrikeApp({
           </div>
         </div>
       )}
+
+      {/* Right DM Profile Panel (matches Discord-style game activity sidebar) */}
+      {!activeServer &&
+        activeDmPeer &&
+        memberListOpen &&
+        !(viewingVoiceStage && activeVoiceInfo) && (
+          <>
+            <div
+              onClick={() => setMemberListOpen(false)}
+              className="xl:hidden fixed inset-0 z-30 bg-black/50"
+            />
+            <DmProfilePanel
+              peer={activeDmPeer}
+              presence={presence[activeDmPeer.id] || 'offline'}
+              mutualServers={servers.filter((s) =>
+                s.members.some((m) => m.userId === activeDmPeer.id),
+              )}
+              onViewFullProfile={() => setInspectedUser(activeDmPeer)}
+              onCloseMobile={() => setMemberListOpen(false)}
+            />
+          </>
+        )}
 
       {/* Right Member Roster (inline on xl+, slide-over drawer on phones/tablets/half-screen) */}
       {activeServer && memberListOpen && !(viewingVoiceStage && activeVoiceInfo && activeServerId === activeVoiceInfo.server.id) && (
@@ -1766,8 +1860,15 @@ export function StrikeApp({
                       {member.role === 'owner' && <Crown className="w-3.5 h-3.5 text-[#D97706] shrink-0" />}
                       {member.role === 'admin' && <Shield className="w-3.5 h-3.5 text-[#EF5338] shrink-0" />}
                     </div>
-                    {user.customStatus && (
-                      <div className="text-[11px] text-[#8B93A7] truncate">{user.customStatus}</div>
+                    {user.activity?.name ? (
+                      <div className="flex items-center gap-1 text-[11px] text-[#4ADE80] truncate">
+                        <Gamepad2 className="w-3 h-3 shrink-0" />
+                        <span className="truncate">{formatActivityLabel(user.activity)}</span>
+                      </div>
+                    ) : (
+                      user.customStatus && (
+                        <div className="text-[11px] text-[#8B93A7] truncate">{user.customStatus}</div>
+                      )
                     )}
                   </div>
                 </button>
@@ -1877,6 +1978,38 @@ export function StrikeApp({
                   {inspectedUser.customStatus}
                 </div>
               )}
+              {inspectedUser.activity?.name && (() => {
+                const badge = getGameBadgeMeta(inspectedUser.activity.name);
+                return (
+                  <div className="mt-3 rounded-xl bg-[#111318] border border-white/[0.08] p-2.5 flex items-center gap-2.5">
+                    <div
+                      className="w-9 h-9 rounded-lg flex items-center justify-center text-xs font-bold text-white shrink-0"
+                      style={{ backgroundColor: badge.color }}
+                    >
+                      {badge.short}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[10px] font-semibold uppercase tracking-wide text-[#4ADE80]">
+                        {inspectedUser.activity.kind === 'streaming'
+                          ? 'Streaming'
+                          : inspectedUser.activity.kind === 'listening'
+                            ? 'Listening to'
+                            : inspectedUser.activity.kind === 'watching'
+                              ? 'Watching'
+                              : 'Playing'}
+                      </div>
+                      <div className="text-xs font-semibold text-white truncate">
+                        {inspectedUser.activity.name}
+                      </div>
+                      {inspectedUser.activity.details && (
+                        <div className="text-[11px] text-[#8B93A7] truncate">
+                          {inspectedUser.activity.details}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
               {inspectedUser.id === me.id ? (
                 <div className="mt-3 pt-3 border-t border-white/[0.06] space-y-2.5">
                   <div className="flex items-center justify-between">
@@ -1931,6 +2064,17 @@ export function StrikeApp({
                       Edit profile
                     </button>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInspectedUser(null);
+                      setUserSettingsTab('activity');
+                    }}
+                    className="w-full h-8 rounded-lg bg-[#16A34A]/15 hover:bg-[#16A34A]/25 border border-[#16A34A]/35 text-[11px] font-semibold text-[#86EFAC] flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <Gamepad2 className="w-3.5 h-3.5" />
+                    <span>{me.activity?.name ? 'Manage game activity' : 'Set game activity'}</span>
+                  </button>
                 </div>
               ) : (
                 <div className="mt-3 pt-3 border-t border-white/[0.06] space-y-1">
@@ -2123,6 +2267,36 @@ export function StrikeApp({
             setActiveServerId('home');
             setActiveDmId(null);
             setHomeTab('flare');
+          }}
+        />
+      )}
+
+      {eventsModalMode && activeServer && (
+        <ServerEventsModal
+          server={activeServer}
+          me={me}
+          users={users}
+          events={events.filter((ev) => ev.serverId === activeServer.id)}
+          canManageServer={canManageServer}
+          initialMode={eventsModalMode}
+          onClose={() => setEventsModalMode(null)}
+          onEventUpdated={(updated) => {
+            setEvents((prev) => {
+              const exists = prev.some((e) => e.id === updated.id);
+              return exists ? prev.map((e) => (e.id === updated.id ? updated : e)) : [...prev, updated];
+            });
+          }}
+          onEventDeleted={(eventId) => {
+            setEvents((prev) => prev.filter((e) => e.id !== eventId));
+          }}
+          onJoinChannel={(channelId, chType) => {
+            setEventsModalMode(null);
+            if (chType === 'voice') {
+              joinVoiceChannel(channelId);
+            } else {
+              setActiveChannelId(channelId);
+              setViewingVoiceStage(false);
+            }
           }}
         />
       )}

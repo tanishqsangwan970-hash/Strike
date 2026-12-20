@@ -1,8 +1,10 @@
 import {
   AuthUser,
   BootstrapPayload,
+  BuiltInBotDef,
   Channel,
   DMThread,
+  EventLocationType,
   Friendship,
   Giveaway,
   Message,
@@ -12,11 +14,15 @@ import {
   Quest,
   QuestProgress,
   Server,
+  ServerBot,
+  ServerEvent,
   ServerInvite,
   ServerRole,
   ServerRolePermissions,
+  ServerWebhook,
   ShopItem,
   ShopItemCategory,
+  UserActivity,
   UserStatus,
 } from '../types';
 
@@ -109,6 +115,8 @@ export const api = {
     pronouns?: string;
     customStatus?: string;
     status?: UserStatus;
+    activity?: UserActivity | null;
+    gameCollection?: string[];
     completeProfile?: boolean;
   }) {
     return request<{ me: AuthUser; user: PublicUser }>('/api/profile', {
@@ -474,6 +482,105 @@ export const api = {
 
   searchDirectory(q: string) {
     return request<{ users: PublicUser[] }>(`/api/users/directory?q=${encodeURIComponent(q)}`);
+  },
+
+  // Integrations: Webhooks & Bots
+  getServerIntegrations(serverId: string) {
+    return request<{
+      webhooks: ServerWebhook[];
+      bots: ServerBot[];
+      botDirectory: BuiltInBotDef[];
+      canManage: boolean;
+    }>(`/api/servers/${serverId}/integrations`);
+  },
+
+  createWebhook(serverId: string, payload: { name: string; channelId: string; avatarUrl?: string }) {
+    return request<{ webhook: ServerWebhook }>(`/api/servers/${serverId}/webhooks`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteWebhook(serverId: string, webhookId: string) {
+    return request<{ ok: boolean }>(`/api/servers/${serverId}/webhooks/${webhookId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  testWebhook(serverId: string, webhookId: string, content?: string) {
+    return request<{ message: Message; webhook: ServerWebhook }>(
+      `/api/servers/${serverId}/webhooks/${webhookId}/test`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ content }),
+      },
+    );
+  },
+
+  addDirectoryBot(serverId: string, directoryBotId: string) {
+    return request<{ bot: ServerBot }>(`/api/servers/${serverId}/bots`, {
+      method: 'POST',
+      body: JSON.stringify({ directoryBotId }),
+    });
+  },
+
+  createCustomBot(
+    serverId: string,
+    payload: { name: string; description: string; prefix: string; avatarColor: string },
+  ) {
+    return request<{ bot: ServerBot }>(`/api/servers/${serverId}/bots`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateBot(serverId: string, botId: string, patch: { enabled?: boolean; name?: string; prefix?: string }) {
+    return request<{ bot: ServerBot }>(`/api/servers/${serverId}/bots/${botId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  deleteBot(serverId: string, botId: string) {
+    return request<{ ok: boolean }>(`/api/servers/${serverId}/bots/${botId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  // Server Events
+  getServerEvents(serverId: string) {
+    return request<{ events: ServerEvent[] }>(`/api/servers/${serverId}/events`);
+  },
+
+  createServerEvent(
+    serverId: string,
+    payload: {
+      title: string;
+      description: string;
+      locationType: EventLocationType;
+      channelId?: string;
+      externalLocation?: string;
+      startsAt: string;
+      endsAt?: string;
+      coverColor: string;
+    },
+  ) {
+    return request<{ event: ServerEvent }>(`/api/servers/${serverId}/events`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  toggleEventInterested(serverId: string, eventId: string) {
+    return request<{ event: ServerEvent }>(`/api/servers/${serverId}/events/${eventId}/interested`, {
+      method: 'POST',
+    });
+  },
+
+  deleteServerEvent(serverId: string, eventId: string) {
+    return request<{ ok: boolean }>(`/api/servers/${serverId}/events/${eventId}`, {
+      method: 'DELETE',
+    });
   },
 };
 

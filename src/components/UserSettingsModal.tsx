@@ -11,6 +11,7 @@ import {
   Eye,
   EyeOff,
   Flame,
+  Gamepad2,
   Globe,
   Headphones,
   Keyboard,
@@ -43,14 +44,18 @@ import {
   UserPreferences,
 } from '../lib/preferences';
 import {
+  ActivityKind,
   AuthUser,
   AVATAR_FRAMES,
   BANNER_GRADIENTS,
+  formatActivityLabel,
+  getGameBadgeMeta,
   getNameColorClass,
   hasPlanAccess,
   NAME_COLORS,
   PLAN_LABELS,
   PolicyPageId,
+  POPULAR_GAMES,
   PublicUser,
   Server,
   ShopItem,
@@ -72,6 +77,7 @@ export type UserSettingsTab =
   | 'voice'
   | 'chat'
   | 'notifications'
+  | 'activity'
   | 'keybinds'
   | 'language';
 
@@ -251,6 +257,14 @@ export function UserSettingsModal({
   const [uploading, setUploading] = useState(false);
   const [savingProfile, setSavingProfile] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
+
+  // Game activity & collection state
+  const [actName, setActName] = useState(me.activity?.name || '');
+  const [actKind, setActKind] = useState<ActivityKind>(me.activity?.kind || 'playing');
+  const [actDetails, setActDetails] = useState(me.activity?.details || '');
+  const [collectionDraft, setCollectionDraft] = useState<string[]>(me.gameCollection || []);
+  const [newGameInput, setNewGameInput] = useState('');
+  const [savingActivity, setSavingActivity] = useState(false);
 
   // Privacy: block search
   const [blockSearch, setBlockSearch] = useState('');
@@ -510,6 +524,51 @@ export function UserSettingsModal({
     }
   }
 
+  async function handleSaveActivity(nextActivity: { name: string; kind: ActivityKind; details?: string } | null) {
+    setSavingActivity(true);
+    try {
+      const res = await api.updateProfile({
+        activity: nextActivity
+          ? {
+              name: nextActivity.name.trim(),
+              kind: nextActivity.kind,
+              details: nextActivity.details?.trim() || undefined,
+              startedAt: new Date().toISOString(),
+            }
+          : null,
+      });
+      onUserUpdated(res.me, res.user);
+      if (nextActivity) {
+        setActName(nextActivity.name);
+        setActKind(nextActivity.kind);
+        setActDetails(nextActivity.details || '');
+        showNotice('ok', `Now showing: ${formatActivityLabel(res.me.activity)}`);
+      } else {
+        setActName('');
+        setActDetails('');
+        showNotice('ok', 'Activity cleared.');
+      }
+    } catch (err) {
+      showNotice('err', err instanceof Error ? err.message : 'Could not update activity.');
+    } finally {
+      setSavingActivity(false);
+    }
+  }
+
+  async function handleSaveGameCollection(nextList: string[]) {
+    setSavingActivity(true);
+    try {
+      const res = await api.updateProfile({ gameCollection: nextList });
+      onUserUpdated(res.me, res.user);
+      setCollectionDraft(res.me.gameCollection || []);
+      showNotice('ok', 'Game Collection updated.');
+    } catch (err) {
+      showNotice('err', err instanceof Error ? err.message : 'Could not update Game Collection.');
+    } finally {
+      setSavingActivity(false);
+    }
+  }
+
   async function handleRequestDesktopNotifications() {
     if (typeof window === 'undefined' || !('Notification' in window)) {
       setNotifPermission('unsupported');
@@ -618,6 +677,7 @@ export function UserSettingsModal({
         { id: 'voice', label: 'Voice & Video', icon: <Mic className="w-4 h-4" /> },
         { id: 'chat', label: 'Chat', icon: <MessageSquare className="w-4 h-4" /> },
         { id: 'notifications', label: 'Notifications', icon: <Bell className="w-4 h-4" /> },
+        { id: 'activity', label: 'Game Activity', icon: <Gamepad2 className="w-4 h-4 text-[#4ADE80]" /> },
         { id: 'keybinds', label: 'Keybinds', icon: <Keyboard className="w-4 h-4" /> },
         { id: 'language', label: 'Language & Time', icon: <Globe className="w-4 h-4" /> },
       ],
@@ -2181,6 +2241,234 @@ export function UserSettingsModal({
                     </div>
                   </div>
                 ))}
+              </div>
+            </div>
+          )}
+
+          {/* GAME ACTIVITY */}
+          {activeTab === 'activity' && (
+            <div className="space-y-6">
+              <SectionHeading
+                title="Game Activity"
+                subtitle="Show friends what you're playing live in DMs, your profile panel, and servers."
+              />
+
+              {/* Current Activity Card */}
+              <div className="rounded-2xl bg-[#181B23] border border-white/[0.06] p-5 space-y-4">
+                <div className="flex items-center justify-between gap-3 flex-wrap">
+                  <div className="flex items-center gap-3 min-w-0">
+                    {me.activity?.name ? (
+                      <>
+                        <div
+                          className="w-11 h-11 rounded-xl flex items-center justify-center text-xs font-extrabold text-white shrink-0"
+                          style={{ backgroundColor: getGameBadgeMeta(me.activity.name).color }}
+                        >
+                          {getGameBadgeMeta(me.activity.name).short}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-bold uppercase tracking-wide text-[#4ADE80]">
+                            Active Now
+                          </div>
+                          <div className="text-sm font-bold text-white truncate">
+                            {formatActivityLabel(me.activity)}
+                          </div>
+                          {me.activity.details && (
+                            <div className="text-xs text-[#8B93A7] truncate">{me.activity.details}</div>
+                          )}
+                        </div>
+                      </>
+                    ) : (
+                      <div className="flex items-center gap-2.5 text-sm text-[#8B93A7]">
+                        <Gamepad2 className="w-5 h-5 text-[#6B7488]" />
+                        <span>No game activity active right now.</span>
+                      </div>
+                    )}
+                  </div>
+                  {me.activity?.name && (
+                    <button
+                      type="button"
+                      disabled={savingActivity}
+                      onClick={() => void handleSaveActivity(null)}
+                      className="px-3.5 py-1.5 rounded-lg bg-[#DC2626]/20 hover:bg-[#DC2626]/30 text-xs font-semibold text-[#FCA5A5] shrink-0"
+                    >
+                      Clear Activity
+                    </button>
+                  )}
+                </div>
+
+                {/* Custom activity form */}
+                <div className="pt-3 border-t border-white/[0.06] space-y-3">
+                  <div className="grid sm:grid-cols-[140px_1fr] gap-3">
+                    <select
+                      value={actKind}
+                      onChange={(e) => setActKind(e.target.value as ActivityKind)}
+                      className="h-10 px-3 rounded-lg bg-[#111318] border border-white/[0.08] text-xs text-white focus:border-[#EF5338] focus:outline-none"
+                    >
+                      <option value="playing">Playing</option>
+                      <option value="streaming">Streaming</option>
+                      <option value="listening">Listening to</option>
+                      <option value="watching">Watching</option>
+                    </select>
+                    <input
+                      type="text"
+                      maxLength={64}
+                      value={actName}
+                      onChange={(e) => setActName(e.target.value)}
+                      placeholder="Enter a game or activity (e.g. Roblox, Minecraft, Valorant)…"
+                      className="h-10 px-3 rounded-lg bg-[#111318] border border-white/[0.08] text-sm text-white placeholder:text-[#6B7488] focus:border-[#EF5338] focus:outline-none"
+                    />
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="text"
+                      maxLength={64}
+                      value={actDetails}
+                      onChange={(e) => setActDetails(e.target.value)}
+                      placeholder="Optional status detail (e.g. Ranked match · Duo queue)"
+                      className="flex-1 h-10 px-3 rounded-lg bg-[#111318] border border-white/[0.08] text-xs text-white placeholder:text-[#6B7488] focus:border-[#EF5338] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      disabled={savingActivity || !actName.trim()}
+                      onClick={() =>
+                        void handleSaveActivity({
+                          name: actName,
+                          kind: actKind,
+                          details: actDetails,
+                        })
+                      }
+                      className="px-5 h-10 rounded-lg bg-[#16A34A] hover:bg-[#15803D] disabled:opacity-50 text-xs font-semibold text-white shrink-0"
+                    >
+                      Set Activity
+                    </button>
+                  </div>
+                </div>
+
+                {/* Quick-pick games */}
+                <div className="pt-2 space-y-2">
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-[#6B7488]">
+                    Quick Start Playing
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {POPULAR_GAMES.map((g) => {
+                      const active =
+                        me.activity?.name.toLowerCase() === g.name.toLowerCase() &&
+                        me.activity.kind === 'playing';
+                      return (
+                        <button
+                          key={g.name}
+                          type="button"
+                          disabled={savingActivity}
+                          onClick={() =>
+                            void handleSaveActivity({
+                              name: g.name,
+                              kind: 'playing',
+                              details: actDetails || undefined,
+                            })
+                          }
+                          className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
+                            active
+                              ? 'bg-[#16A34A]/20 border-[#16A34A]/50 text-[#86EFAC]'
+                              : 'bg-[#12141A] border-white/[0.08] text-[#CBD2DF] hover:border-white/25 hover:text-white'
+                          }`}
+                        >
+                          <span
+                            className="w-4 h-4 rounded text-[9px] font-extrabold text-white flex items-center justify-center"
+                            style={{ backgroundColor: g.color }}
+                          >
+                            {g.short[0]}
+                          </span>
+                          <span>{g.name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              {/* Game Collection */}
+              <div className="rounded-2xl bg-[#181B23] border border-white/[0.06] p-5 space-y-4">
+                <div>
+                  <h3 className="text-sm font-semibold text-white">Game Collection (up to 6)</h3>
+                  <p className="text-xs text-[#8B93A7] mt-0.5">
+                    Pick your favorite games to show on your DM profile card.
+                  </p>
+                </div>
+
+                {collectionDraft.length > 0 && (
+                  <div className="flex flex-wrap gap-2">
+                    {collectionDraft.map((game) => {
+                      const meta = getGameBadgeMeta(game);
+                      return (
+                        <span
+                          key={game}
+                          className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#12141A] border border-white/[0.1] text-xs font-medium text-white"
+                        >
+                          <span
+                            className="w-5 h-5 rounded text-[9px] font-extrabold text-white flex items-center justify-center"
+                            style={{ backgroundColor: meta.color }}
+                          >
+                            {meta.short}
+                          </span>
+                          <span>{game}</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = collectionDraft.filter((g) => g !== game);
+                              void handleSaveGameCollection(next);
+                            }}
+                            className="text-[#8B93A7] hover:text-white"
+                            aria-label={`Remove ${game}`}
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    maxLength={48}
+                    value={newGameInput}
+                    onChange={(e) => setNewGameInput(e.target.value)}
+                    placeholder="Add a game to your collection…"
+                    className="flex-1 h-9 px-3 rounded-lg bg-[#111318] border border-white/[0.08] text-xs text-white placeholder:text-[#6B7488] focus:border-[#EF5338] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={savingActivity || !newGameInput.trim() || collectionDraft.length >= 6}
+                    onClick={() => {
+                      const trimmed = newGameInput.trim();
+                      if (!trimmed || collectionDraft.some((g) => g.toLowerCase() === trimmed.toLowerCase())) {
+                        return;
+                      }
+                      setNewGameInput('');
+                      void handleSaveGameCollection([...collectionDraft, trimmed].slice(0, 6));
+                    }}
+                    className="px-4 h-9 rounded-lg bg-[#EF5338] hover:bg-[#F2674E] disabled:opacity-50 text-xs font-semibold text-white"
+                  >
+                    Add
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {POPULAR_GAMES.filter(
+                    (g) => !collectionDraft.some((x) => x.toLowerCase() === g.name.toLowerCase()),
+                  ).map((g) => (
+                    <button
+                      key={g.name}
+                      type="button"
+                      disabled={savingActivity || collectionDraft.length >= 6}
+                      onClick={() => void handleSaveGameCollection([...collectionDraft, g.name].slice(0, 6))}
+                      className="px-2.5 py-1 rounded-md bg-white/[0.05] hover:bg-white/[0.1] disabled:opacity-40 text-[11px] text-[#CBD2DF]"
+                    >
+                      + {g.name}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
           )}

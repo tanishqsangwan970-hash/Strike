@@ -3,6 +3,7 @@ import {
   ArrowDown,
   ArrowUp,
   Ban,
+  Bot,
   Check,
   Copy,
   Crown,
@@ -19,6 +20,7 @@ import {
   UserMinus,
   Users,
   Volume2,
+  Webhook,
   X,
 } from 'lucide-react';
 import { api, fileToDataUrl } from '../lib/api';
@@ -32,6 +34,7 @@ import {
   ServerRolePermissions,
 } from '../types';
 import { Avatar } from './Avatar';
+import { ServerIntegrationsPanel } from './ServerIntegrationsPanel';
 
 type SettingsSection =
   | 'overview'
@@ -42,7 +45,9 @@ type SettingsSection =
   | 'members'
   | 'invites'
   | 'audit'
-  | 'boosts';
+  | 'boosts'
+  | 'integrations'
+  | 'directory';
 
 interface ServerSettingsViewProps {
   server: Server;
@@ -444,6 +449,13 @@ export function ServerSettingsView({
         { id: 'members', label: 'Members', icon: Users },
         { id: 'invites', label: 'Invites', icon: Link2 },
         { id: 'boosts', label: 'Server boosts', icon: Rocket },
+      ],
+    },
+    {
+      heading: 'Apps',
+      items: [
+        { id: 'integrations', label: 'Integrations', icon: Webhook },
+        { id: 'directory', label: 'App Directory', icon: Bot },
       ],
     },
   ];
@@ -1622,6 +1634,14 @@ export function ServerSettingsView({
                 </div>
               </div>
             </div>
+          )}
+
+          {section === 'integrations' && (
+            <ServerIntegrationsPanel server={server} canEdit={canEdit} mode="integrations" />
+          )}
+
+          {section === 'directory' && (
+            <ServerIntegrationsPanel server={server} canEdit={canEdit} mode="directory" />
           )}
         </div>
 

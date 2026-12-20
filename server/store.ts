@@ -26,8 +26,20 @@ export interface UserRecord {
   sparks?: number;
   ownedItemIds?: string[];
   profileBadge?: string;
+  activity?: UserActivity | null;
+  gameCollection?: string[];
   profileCompleted: boolean;
   createdAt: string;
+}
+
+export type ActivityKind = 'playing' | 'streaming' | 'listening' | 'watching';
+
+export interface UserActivity {
+  name: string;
+  kind: ActivityKind;
+  details?: string;
+  state?: string;
+  startedAt: string;
 }
 
 export interface ServerRolePermissions {
@@ -137,6 +149,11 @@ export interface MessageRecord {
   reactions: MessageReaction[];
   pinned?: boolean;
   editedAt?: string;
+  isBot?: boolean;
+  botName?: string;
+  botAvatar?: string;
+  botColor?: string;
+  webhookId?: string;
   createdAt: string;
 }
 
@@ -221,6 +238,117 @@ export interface GiveawayRecord {
   createdAt: string;
 }
 
+export interface WebhookRecord {
+  id: string;
+  serverId: string;
+  channelId: string;
+  name: string;
+  avatarUrl?: string;
+  token: string;
+  createdBy: string;
+  createdAt: string;
+  lastUsedAt?: string;
+}
+
+export interface ServerBotRecord {
+  id: string;
+  serverId: string;
+  directoryBotId?: string;
+  name: string;
+  description: string;
+  prefix: string;
+  avatarColor: string;
+  avatarUrl?: string;
+  isBuiltIn: boolean;
+  enabled: boolean;
+  createdBy: string;
+  createdAt: string;
+}
+
+export type EventLocationType = 'voice' | 'text' | 'external';
+
+export interface ServerEventRecord {
+  id: string;
+  serverId: string;
+  title: string;
+  description: string;
+  locationType: EventLocationType;
+  channelId?: string;
+  externalLocation?: string;
+  startsAt: string;
+  endsAt?: string;
+  coverColor: string;
+  interestedUserIds: string[];
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface BuiltInBotDefinition {
+  id: string;
+  name: string;
+  description: string;
+  category: string;
+  prefix: string;
+  avatarColor: string;
+  commands: Array<{ cmd: string; desc: string }>;
+}
+
+export const BUILT_IN_BOTS: BuiltInBotDefinition[] = [
+  {
+    id: 'strikebot',
+    name: 'StrikeBot',
+    description: 'Essential server utilities, polls, dice rolls, coin flips, and quick info.',
+    category: 'Utilities',
+    prefix: '/',
+    avatarColor: '#EF5338',
+    commands: [
+      { cmd: '/help', desc: 'List available bot commands' },
+      { cmd: '/ping', desc: 'Check bot latency' },
+      { cmd: '/roll [max]', desc: 'Roll a die (default 6)' },
+      { cmd: '/coinflip', desc: 'Flip heads or tails' },
+      { cmd: '/serverinfo', desc: 'Show member and channel counts' },
+      { cmd: '/poll Question', desc: 'Create a quick reaction poll' },
+    ],
+  },
+  {
+    id: 'welcomebot',
+    name: 'WelcomeBot',
+    description: 'Automatically greets new members and shares your server welcome message.',
+    category: 'Community',
+    prefix: '/',
+    avatarColor: '#10B981',
+    commands: [
+      { cmd: '/welcome', desc: 'Post the server welcome banner' },
+      { cmd: '/rules', desc: 'Display friendly community guidelines' },
+    ],
+  },
+  {
+    id: 'gamebot',
+    name: 'GameBot',
+    description: 'Mini-games, 8-ball answers, team picks, and hangout fun.',
+    category: 'Gaming',
+    prefix: '/',
+    avatarColor: '#6366F1',
+    commands: [
+      { cmd: '/8ball Question', desc: 'Ask the magic 8-ball' },
+      { cmd: '/choose A | B | C', desc: 'Randomly pick an option' },
+      { cmd: '/team [players]', desc: 'Split comma-separated players into two teams' },
+    ],
+  },
+  {
+    id: 'alertbot',
+    name: 'AlertBot',
+    description: 'Format crisp announcements and list upcoming server events.',
+    category: 'Events',
+    prefix: '/',
+    avatarColor: '#F59E0B',
+    commands: [
+      { cmd: '/announce Message', desc: 'Post a highlighted server announcement' },
+      { cmd: '/events', desc: 'Show upcoming events in this server' },
+    ],
+  },
+];
+
 export interface StrikeDatabase {
   users: Record<string, UserRecord>;
   servers: Record<string, ServerRecord>;
@@ -234,6 +362,9 @@ export interface StrikeDatabase {
   quests?: Record<string, QuestRecord>;
   questProgress?: Record<string, QuestProgressRecord>;
   giveaways?: Record<string, GiveawayRecord>;
+  webhooks?: Record<string, WebhookRecord>;
+  bots?: Record<string, ServerBotRecord>;
+  events?: Record<string, ServerEventRecord>;
 }
 
 export const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(process.cwd(), 'data'));
@@ -641,6 +772,9 @@ export function loadDatabase(): StrikeDatabase {
         s.customEmojis = Array.isArray(s.customEmojis) ? s.customEmojis : [];
         s.auditLog = Array.isArray(s.auditLog) ? s.auditLog : [];
       }
+      if (!parsed.webhooks) parsed.webhooks = {};
+      if (!parsed.bots) parsed.bots = {};
+      if (!parsed.events) parsed.events = {};
       if (ensureOfficialServer(parsed)) {
         cleaned = true;
       }
@@ -697,6 +831,8 @@ export function sanitizePublicUser(user: UserRecord) {
     boostedServerIds: user.boostedServerIds || [],
     ownedItemIds: user.ownedItemIds || [],
     profileBadge: user.profileBadge || '',
+    activity: user.activity || null,
+    gameCollection: Array.isArray(user.gameCollection) ? user.gameCollection : [],
     isOwner: user.email.toLowerCase() === OFFICIAL_OWNER_EMAIL.toLowerCase(),
     profileCompleted: user.profileCompleted,
     createdAt: user.createdAt,
