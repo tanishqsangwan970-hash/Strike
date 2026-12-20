@@ -38,6 +38,7 @@ interface CallOverlayProps {
   onAccept: () => void;
   onDecline: () => void;
   onEnd: () => void;
+  callSoundsEnabled?: boolean;
 }
 
 export function CallOverlay({
@@ -49,6 +50,7 @@ export function CallOverlay({
   onAccept,
   onDecline,
   onEnd,
+  callSoundsEnabled = true,
 }: CallOverlayProps) {
   const [muted, setMuted] = useState(false);
   const [deafened, setDeafened] = useState(false);
@@ -95,25 +97,25 @@ export function CallOverlay({
 
   // Ringing / dial tone loop while ringing
   useEffect(() => {
-    if (call.status !== 'ringing') return;
+    if (call.status !== 'ringing' || !callSoundsEnabled) return;
     playCallTone(call.direction === 'incoming' ? 'ring' : 'dial');
     const timer = window.setInterval(() => {
       playCallTone(call.direction === 'incoming' ? 'ring' : 'dial');
     }, call.direction === 'incoming' ? 2400 : 3200);
     return () => window.clearInterval(timer);
-  }, [call.status, call.direction]);
+  }, [call.status, call.direction, callSoundsEnabled]);
 
   // Call duration timer
   useEffect(() => {
     if (call.status !== 'active' || !call.startedAt) return;
-    playCallTone('connect');
+    if (callSoundsEnabled) playCallTone('connect');
     const started = call.startedAt;
     setElapsed(formatCallDuration(started));
     const timer = window.setInterval(() => {
       setElapsed(formatCallDuration(started));
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [call.status, call.startedAt]);
+  }, [call.status, call.startedAt, callSoundsEnabled]);
 
   // Helper to send SDP offer cleanly
   const negotiate = useCallback(async () => {

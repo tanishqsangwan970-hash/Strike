@@ -123,9 +123,9 @@ export function ProfileSetupModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 overflow-y-auto">
-      <div className="w-full max-w-4xl rounded-2xl bg-[#181B23] border border-white/[0.08] overflow-hidden shadow-2xl my-auto">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-white/[0.06]">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 sm:p-4 overflow-y-auto">
+      <div className="w-full max-w-4xl max-h-[92dvh] overflow-y-auto md:overflow-hidden strike-scroll rounded-2xl bg-[#181B23] border border-white/[0.08] shadow-2xl my-auto">
+        <div className="flex items-center justify-between px-4 sm:px-6 py-3.5 sm:py-4 border-b border-white/[0.06] sticky top-0 z-10 bg-[#181B23]">
           <div>
             <h2 className="font-[var(--font-display)] text-xl font-bold text-white">
               {isOnboarding ? 'Set up your Strike profile' : 'Edit profile'}
@@ -150,7 +150,7 @@ export function ProfileSetupModal({
 
         <form onSubmit={handleSubmit} className="grid md:grid-cols-[1.25fr_0.9fr] divide-y md:divide-y-0 md:divide-x divide-white/[0.06]">
           {/* Controls */}
-          <div className="p-6 space-y-5 max-h-[72vh] overflow-y-auto strike-scroll">
+          <div className="p-4 sm:p-6 space-y-5 md:max-h-[72dvh] md:overflow-y-auto strike-scroll">
             {/* Avatar chooser */}
             <div className="space-y-3">
               <div className="flex items-center justify-between">
@@ -271,14 +271,19 @@ export function ProfileSetupModal({
             </div>
 
             <div className="space-y-1.5">
-              <label htmlFor="profile-bio" className="text-sm font-medium text-[#CBD2DF]">
-                About me
-              </label>
+              <div className="flex items-center justify-between">
+                <label htmlFor="profile-bio" className="text-sm font-medium text-[#CBD2DF]">
+                  Bio / About me
+                </label>
+                <span className="text-[11px] font-mono text-[#6B7488] tabular-nums">
+                  {bio.length}/{me.plan === 'flare' || isOwner ? 380 : 190}
+                </span>
+              </div>
               <textarea
                 id="profile-bio"
-                rows={2}
+                rows={3}
                 maxLength={me.plan === 'flare' || isOwner ? 380 : 190}
-                placeholder="Tell friends what you are into."
+                placeholder="Write a short bio so friends know who you are and what you are into."
                 value={bio}
                 onChange={(e) => setBio(e.target.value)}
                 className="w-full p-3 rounded-lg bg-[#111318] border border-white/[0.1] text-sm text-white placeholder:text-[#5B6478] resize-none focus:border-[#EF5338] focus:outline-none"
@@ -457,7 +462,7 @@ export function ProfileSetupModal({
           </div>
 
           {/* Live profile card preview */}
-          <div className="p-6 bg-[#13161C] flex flex-col justify-between gap-6">
+          <div className="p-4 sm:p-6 bg-[#13161C] flex flex-col justify-between gap-6">
             <div className="space-y-3">
               <div className="text-xs font-medium text-[#8B93A7]">Live profile preview</div>
               <div className="rounded-xl overflow-hidden bg-[#1C2029] border border-white/[0.06]">

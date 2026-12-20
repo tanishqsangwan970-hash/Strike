@@ -29,7 +29,7 @@ export const POLICY_TABS: Array<{ id: PolicyPageId; label: string }> = [
 
 export function PolicyPages({ activePage, isSignedIn, onSelectPage, onBack }: PolicyPagesProps) {
   return (
-    <div className="h-screen w-full overflow-y-auto strike-scroll bg-[#111318] text-[#E8ECF2] flex flex-col">
+    <div className="h-dvh w-full overflow-y-auto strike-scroll bg-[#111318] text-[#E8ECF2] flex flex-col">
       {/* Top Bar */}
       <header className="sticky top-0 z-20 shrink-0 bg-[#111318]/95 backdrop-blur border-b border-white/[0.06]">
         <div className="max-w-5xl mx-auto px-5 sm:px-8 h-16 flex items-center justify-between gap-4">

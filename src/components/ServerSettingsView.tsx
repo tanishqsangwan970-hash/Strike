@@ -449,9 +449,51 @@ export function ServerSettingsView({
   ];
 
   return (
-    <div className="fixed inset-0 z-50 flex bg-[#1C2029] text-[#E8ECF2] overflow-hidden">
-      {/* Left Discord-style Sidebar */}
-      <aside className="w-[230px] sm:w-[250px] bg-[#161920] border-r border-white/[0.06] flex flex-col py-6 px-3 overflow-y-auto strike-scroll shrink-0">
+    <div className="fixed inset-0 z-50 flex flex-col md:flex-row bg-[#1C2029] text-[#E8ECF2] overflow-hidden h-dvh w-full">
+      {/* Mobile / Narrow Header + Horizontal Tabs */}
+      <div className="md:hidden shrink-0 bg-[#161920] border-b border-white/[0.06]">
+        <div className="px-4 h-14 flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-sm font-bold text-white truncate">{server.name}</div>
+            <div className="text-[11px] text-[#6B7488]">Server settings</div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close server settings"
+            className="w-8 h-8 rounded-full border border-white/20 flex items-center justify-center text-[#8B93A7] hover:text-white shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+        <div className="px-3 pb-2.5 flex items-center gap-1.5 overflow-x-auto strike-scroll">
+          {navGroups.flatMap((g) => g.items).map((item) => {
+            const Icon = item.icon;
+            const active = section === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setSection(item.id);
+                  setError('');
+                }}
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+                  active
+                    ? 'bg-white/[0.12] text-white'
+                    : 'bg-white/[0.04] text-[#8B93A7] hover:text-white'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Desktop Left Sidebar */}
+      <aside className="hidden md:flex w-[220px] lg:w-[250px] bg-[#161920] border-r border-white/[0.06] flex-col py-6 px-3 overflow-y-auto strike-scroll shrink-0">
         <div className="space-y-6 flex-1">
           {navGroups.map((group) => (
             <div key={group.heading} className="space-y-0.5">
@@ -527,12 +569,12 @@ export function ServerSettingsView({
 
       {/* Main settings viewport */}
       <main className="flex-1 relative overflow-y-auto strike-scroll">
-        {/* ESC close control (classic Discord placement) */}
+        {/* ESC close control (desktop placement) */}
         <button
           type="button"
           onClick={onClose}
           aria-label="Close server settings"
-          className="fixed top-6 right-6 z-20 flex flex-col items-center gap-1 text-[#8B93A7] hover:text-white transition-colors"
+          className="hidden md:flex fixed top-6 right-6 z-20 flex-col items-center gap-1 text-[#8B93A7] hover:text-white transition-colors"
         >
           <span className="w-9 h-9 rounded-full border border-white/25 hover:border-white flex items-center justify-center">
             <X className="w-4 h-4" />
@@ -540,7 +582,7 @@ export function ServerSettingsView({
           <span className="text-[10px] font-mono">ESC</span>
         </button>
 
-        <div className="max-w-3xl mx-auto px-6 sm:px-10 py-10 pb-28 space-y-6">
+        <div className="max-w-3xl mx-auto px-4 sm:px-8 lg:px-10 py-6 md:py-10 pb-24 space-y-6">
           {!canEdit && (section === 'overview' || section === 'roles' || section === 'channels' || section === 'emoji' || section === 'moderation') && (
             <div className="rounded-lg border border-white/[0.08] bg-[#161920] px-4 py-3 text-xs text-[#9AA3B5]">
               Viewing in read-only mode. Only server owners and admins can edit these settings.

@@ -25,9 +25,7 @@ export class StrikeSocket {
 
     ws.onopen = () => {
       this.attempt = 0;
-      if (this.token) {
-        ws.send(JSON.stringify({ type: 'auth', token: this.token }));
-      }
+      ws.send(JSON.stringify(this.token ? { type: 'auth', token: this.token } : { type: 'auth' }));
     };
 
     ws.onmessage = (ev) => {

@@ -10,6 +10,7 @@ import {
   Hash,
   HeadphoneOff,
   LogOut,
+  Menu,
   MessageSquare,
   MicOff,
   Monitor,
@@ -29,6 +30,7 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { isMessageMentioningMe, playPingSound } from '../lib/mentions';
+import { useUserPreferences } from '../lib/preferences';
 import { useVoiceRoom } from '../lib/useVoiceRoom';
 import { playCallTone } from '../lib/webrtc';
 import { strikeSocket } from '../lib/ws';
@@ -66,6 +68,7 @@ import {
 } from './ServerModal';
 import { ServerSettingsView } from './ServerSettingsView';
 import { SparksHubView, SparksTab } from './SparksHubView';
+import { UserSettingsModal, UserSettingsTab } from './UserSettingsModal';
 import { VoicePanel } from './VoicePanel';
 import { VoiceStageView } from './VoiceStageView';
 
@@ -113,7 +116,9 @@ export function StrikeApp({
     'friends' | 'flare' | 'sparks_shop' | 'sparks_quests' | 'sparks_giveaways' | 'sparks_owner'
   >('friends');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const [memberListOpen, setMemberListOpen] = useState(true);
+  const [memberListOpen, setMemberListOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1280 : true,
+  );
   const [serverMenuOpen, setServerMenuOpen] = useState(false);
 
   // Messages cache keyed by `${scopeType}:${targetId}`
@@ -141,19 +146,53 @@ export function StrikeApp({
   const [callMinimized, setCallMinimized] = useState(false);
   const [callNotice, setCallNotice] = useState<string | null>(null);
 
+  // User preferences (stored in localStorage)
+  const { prefs, updatePrefs, resetPrefs } = useUserPreferences();
+
   // Modals
   const [showProfileModal, setShowProfileModal] = useState(!initialData.me.profileCompleted);
+  const [userSettingsTab, setUserSettingsTab] = useState<UserSettingsTab | null>(null);
   const [serverModal, setServerModal] = useState<'create' | 'join' | null>(null);
   const [showInviteModal, setShowInviteModal] = useState(false);
   const [createChannelType, setCreateChannelType] = useState<'text' | 'voice' | null>(null);
   const [showServerSettings, setShowServerSettings] = useState(false);
   const [inspectedUser, setInspectedUser] = useState<PublicUser | null>(null);
+  const [bioDraft, setBioDraft] = useState('');
+  const [savingBio, setSavingBio] = useState(false);
+  const [bioFeedback, setBioFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+
+  useEffect(() => {
+    if (inspectedUser && inspectedUser.id === me.id) {
+      setBioDraft(me.bio || '');
+      setBioFeedback(null);
+    }
+  }, [inspectedUser?.id, me.id, me.bio]);
+
+  async function handleSaveInlineBio() {
+    setSavingBio(true);
+    setBioFeedback(null);
+    try {
+      const res = await api.updateProfile({ bio: bioDraft.trim() });
+      setMe(res.me);
+      setUsers((prev) => ({ ...prev, [res.user.id]: res.user }));
+      setInspectedUser(res.user);
+      setBioFeedback({ kind: 'ok', text: 'Bio saved' });
+    } catch (err) {
+      setBioFeedback({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Could not save bio.',
+      });
+    } finally {
+      setSavingBio(false);
+    }
+  }
 
   // Keep refs fresh for WebSocket ping handler
   const meRef = useRef(me);
   const usersRef = useRef(users);
   const serversRef = useRef(servers);
   const presenceRef = useRef(presence);
+  const prefsRef = useRef(prefs);
   const activeScopeKeyRef = useRef('');
   const toastTimerRef = useRef<number | null>(null);
   const seenPingIdsRef = useRef<Set<string>>(new Set());
@@ -162,6 +201,7 @@ export function StrikeApp({
   usersRef.current = users;
   serversRef.current = servers;
   presenceRef.current = presence;
+  prefsRef.current = prefs;
 
   const activeServer = useMemo(
     () => (activeServerId === 'home' ? null : servers.find((s) => s.id === activeServerId) || null),
@@ -282,37 +322,69 @@ export function StrikeApp({
           }
           const currentMe = meRef.current;
           const currentPresence = presenceRef.current[currentMe.id] || currentMe.status;
-          if (isMessageMentioningMe(msg, currentMe, currentPresence)) {
+          const currentPrefs = prefsRef.current;
+          const authorBlocked = currentPrefs.blockedUserIds.includes(msg.authorId);
+          let serverId: string | undefined;
+          let locationLabel = 'Direct Message';
+          if (msg.scopeType === 'channel') {
+            for (const s of serversRef.current) {
+              const ch = s.channels.find((c) => c.id === msg.targetId);
+              if (ch) {
+                serverId = s.id;
+                locationLabel = `#${ch.name} · ${s.name}`;
+                break;
+              }
+            }
+          }
+          const isMutedServer = Boolean(serverId && currentPrefs.mutedServerIds.includes(serverId));
+          const isGlobalPing =
+            msg.scopeType === 'channel' && /@(?:everyone|here)\b/i.test(msg.content || '');
+          const isDirectMention =
+            !isGlobalPing ||
+            new RegExp(`@${currentMe.username}\\b`, 'i').test(msg.content || '');
+          const allowGlobalAlert = currentPrefs.notifyOnEveryone || isDirectMention;
+
+          if (
+            !authorBlocked &&
+            !isMutedServer &&
+            allowGlobalAlert &&
+            isMessageMentioningMe(msg, currentMe, currentPresence)
+          ) {
             const viewingThis = activeScopeKeyRef.current === key;
-            if (!viewingThis || document.hidden) {
+            const sender = usersRef.current[msg.authorId];
+            if ((!viewingThis || document.hidden) && currentPrefs.notificationSound) {
               playPingSound();
+            }
+            if (
+              (!viewingThis || document.hidden) &&
+              currentPrefs.desktopNotifications &&
+              typeof window !== 'undefined' &&
+              'Notification' in window &&
+              Notification.permission === 'granted'
+            ) {
+              try {
+                new Notification(sender?.displayName || 'Strike', {
+                  body: `${locationLabel}: ${(msg.content || 'Sent an attachment').slice(0, 120)}`,
+                });
+              } catch {
+                // Ignore browser notification errors
+              }
             }
             if (!viewingThis) {
               setUnreadPings((prev) => ({ ...prev, [key]: (prev[key] || 0) + 1 }));
-              const sender = usersRef.current[msg.authorId];
-              let serverId: string | undefined;
-              let locationLabel = 'Direct Message';
-              if (msg.scopeType === 'channel') {
-                for (const s of serversRef.current) {
-                  const ch = s.channels.find((c) => c.id === msg.targetId);
-                  if (ch) {
-                    serverId = s.id;
-                    locationLabel = `#${ch.name} · ${s.name}`;
-                    break;
-                  }
-                }
+              if (currentPrefs.pingToasts) {
+                setPingToast({
+                  id: msg.id,
+                  scopeType: msg.scopeType,
+                  targetId: msg.targetId,
+                  serverId,
+                  senderName: sender?.displayName || 'Strike Member',
+                  locationLabel,
+                  preview: msg.content.slice(0, 90),
+                });
+                if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+                toastTimerRef.current = window.setTimeout(() => setPingToast(null), 5500);
               }
-              setPingToast({
-                id: msg.id,
-                scopeType: msg.scopeType,
-                targetId: msg.targetId,
-                serverId,
-                senderName: sender?.displayName || 'Strike Member',
-                locationLabel,
-                preview: msg.content.slice(0, 90),
-              });
-              if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-              toastTimerRef.current = window.setTimeout(() => setPingToast(null), 5500);
             }
           }
         }
@@ -450,7 +522,7 @@ export function StrikeApp({
         const reason = String(event.reason || 'ended');
         setActiveCall((cur) => (cur && cur.callId === event.callId ? null : cur));
         setCallMinimized(false);
-        playCallTone('end');
+        if (prefsRef.current.callSounds) playCallTone('end');
         if (reason === 'declined') setCallNotice('Call declined.');
         else if (reason === 'missed') setCallNotice('No answer — call timed out.');
         else if (reason === 'disconnected') setCallNotice('Call ended — peer disconnected.');
@@ -763,7 +835,19 @@ export function StrikeApp({
         .reduce((sum, [, count]) => sum + count, 0),
     [unreadPings],
   );
-  const homeBadgeCount = incomingPendingCount + homePingCount;
+  const totalUnreadPings = useMemo(
+    () => Object.values(unreadPings).reduce((sum, n) => sum + n, 0),
+    [unreadPings],
+  );
+  const homeBadgeCount = prefs.unreadBadge ? incomingPendingCount + homePingCount : incomingPendingCount;
+
+  useEffect(() => {
+    if (prefs.flashTaskbarTitle && totalUnreadPings > 0) {
+      document.title = `(${totalUnreadPings > 99 ? '99+' : totalUnreadPings}) Strike`;
+    } else {
+      document.title = 'Strike';
+    }
+  }, [prefs.flashTaskbarTitle, totalUnreadPings]);
 
   function jumpToPing(toast: NonNullable<typeof pingToast>) {
     setPingToast(null);
@@ -794,7 +878,7 @@ export function StrikeApp({
   }
 
   return (
-    <div className="h-screen w-screen flex overflow-hidden bg-[#111318] text-[#E8ECF2] relative">
+    <div className="h-dvh w-full flex overflow-hidden bg-[#111318] text-[#E8ECF2] relative">
       {/* Mobile backdrop */}
       {mobileNavOpen && (
         <div
@@ -805,14 +889,14 @@ export function StrikeApp({
 
       {/* Left Server Rail + Channel Sidebar */}
       <div
-        className={`fixed md:static inset-y-0 left-0 z-40 flex shrink-0 transition-transform duration-200 md:translate-x-0 ${
+        className={`fixed md:static inset-y-0 left-0 z-40 flex shrink-0 max-w-full transition-transform duration-200 md:translate-x-0 ${
           mobileNavOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
-        {/* 72px Server Rail */}
+        {/* Server Rail */}
         <nav
           aria-label="Servers"
-          className="w-[72px] bg-[#111318] border-r border-white/[0.05] flex flex-col items-center py-3 gap-2 overflow-y-auto strike-scroll shrink-0"
+          className="w-[64px] sm:w-[72px] bg-[#111318] border-r border-white/[0.05] flex flex-col items-center py-3 gap-2 overflow-y-auto strike-scroll shrink-0"
         >
           {/* Home / Friends & DMs */}
           <div className="relative group flex items-center justify-center w-full">
@@ -850,10 +934,12 @@ export function StrikeApp({
           {/* User Servers */}
           {servers.map((srv) => {
             const active = activeServerId === srv.id;
-            const serverPings = srv.channels.reduce(
-              (sum, ch) => sum + (unreadPings[`channel:${ch.id}`] || 0),
-              0,
-            );
+            const serverPings = prefs.unreadBadge
+              ? srv.channels.reduce(
+                  (sum, ch) => sum + (unreadPings[`channel:${ch.id}`] || 0),
+                  0,
+                )
+              : 0;
             const initials = srv.name
               .split(/\s+/)
               .map((w) => w[0])
@@ -920,8 +1006,8 @@ export function StrikeApp({
           </button>
         </nav>
 
-        {/* 240px Channel / DM Sidebar */}
-        <aside className="w-[240px] bg-[#161920] border-r border-white/[0.06] flex flex-col shrink-0">
+        {/* Channel / DM Sidebar */}
+        <aside className="w-[min(240px,calc(100vw-64px))] sm:w-[240px] bg-[#161920] border-r border-white/[0.06] flex flex-col shrink-0">
           {activeServer ? (
             <>
               <div className="relative h-12 px-4 border-b border-white/[0.06] flex items-center justify-between shrink-0">
@@ -1048,7 +1134,7 @@ export function StrikeApp({
                       const selected = isText && activeChannelId === ch.id;
                       const voiceMembers = !isText ? voiceStates[ch.id] || [] : [];
                       const isJoinedHere = joinedVoiceChannelId === ch.id;
-                      const chPings = isText ? unreadPings[`channel:${ch.id}`] || 0 : 0;
+                      const chPings = prefs.unreadBadge && isText ? unreadPings[`channel:${ch.id}`] || 0 : 0;
 
                       return (
                         <div key={ch.id}>
@@ -1301,7 +1387,7 @@ export function StrikeApp({
                       const peer = users[otherId];
                       if (!peer) return null;
                       const selected = activeDmId === thread.id;
-                      const dmPings = unreadPings[`dm:${thread.id}`] || 0;
+                      const dmPings = prefs.unreadBadge ? unreadPings[`dm:${thread.id}`] || 0 : 0;
                       return (
                         <button
                           key={thread.id}
@@ -1407,7 +1493,8 @@ export function StrikeApp({
           <div className="h-[58px] px-2.5 bg-[#12141A] border-t border-white/[0.06] flex items-center justify-between gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => setShowProfileModal(true)}
+              onClick={() => setInspectedUser(me)}
+              title="View profile & write your bio"
               className="flex items-center gap-2.5 min-w-0 flex-1 text-left rounded-lg p-1 hover:bg-white/[0.05] transition-colors"
             >
               <Avatar
@@ -1435,9 +1522,9 @@ export function StrikeApp({
             </button>
             <button
               type="button"
-              onClick={() => setShowProfileModal(true)}
-              title="Edit profile & settings"
-              aria-label="Edit profile and settings"
+              onClick={() => setUserSettingsTab('account')}
+              title="User Settings"
+              aria-label="User Settings"
               className="w-8 h-8 rounded-md flex items-center justify-center text-[#8B93A7] hover:text-white hover:bg-white/[0.08] shrink-0 transition-colors"
             >
               <Settings className="w-4 h-4" />
@@ -1484,6 +1571,7 @@ export function StrikeApp({
               setServers((prev) => prev.map((s) => (s.id === updatedSrv.id ? updatedSrv : s)));
             }}
             onOpenPolicy={onOpenPolicy}
+            onToggleMobileNav={() => setMobileNavOpen(true)}
           />
         ) : homeTab.startsWith('sparks_') ? (
           <SparksHubView
@@ -1539,6 +1627,7 @@ export function StrikeApp({
             onFriendshipRemoved={(friendshipId) => {
               setFriendships((prev) => prev.filter((f) => f.id !== friendshipId));
             }}
+            onToggleMobileNav={() => setMobileNavOpen(true)}
           />
         )
       ) : activeScope ? (
@@ -1594,23 +1683,52 @@ export function StrikeApp({
           }}
           onOpenUserProfile={(u) => setInspectedUser(u)}
           onStartCall={handleStartCall}
+          prefs={prefs}
         />
       ) : (
-        <div className="flex-1 flex flex-col items-center justify-center bg-[#1C2029] p-6 text-center space-y-3">
-          <p className="text-sm text-[#8B93A7]">Select a text channel to start chatting.</p>
-          <button
-            type="button"
-            onClick={() => setCreateChannelType('text')}
-            className="px-4 py-2 rounded-lg bg-[#EF5338] text-sm font-semibold text-white"
-          >
-            Create channel
-          </button>
+        <div className="flex-1 flex flex-col bg-[#1C2029] min-w-0">
+          <div className="md:hidden h-12 px-3 border-b border-white/[0.06] flex items-center shrink-0">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              aria-label="Open navigation"
+              className="w-8 h-8 rounded-md flex items-center justify-center text-[#8B93A7] hover:text-white hover:bg-white/[0.06]"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+          </div>
+          <div className="flex-1 flex flex-col items-center justify-center p-6 text-center space-y-3">
+            <p className="text-sm text-[#8B93A7]">Select a text channel to start chatting.</p>
+            <button
+              type="button"
+              onClick={() => setCreateChannelType('text')}
+              className="px-4 py-2 rounded-lg bg-[#EF5338] text-sm font-semibold text-white"
+            >
+              Create channel
+            </button>
+          </div>
         </div>
       )}
 
-      {/* Right Member Roster */}
+      {/* Right Member Roster (inline on xl+, slide-over drawer on phones/tablets/half-screen) */}
       {activeServer && memberListOpen && !(viewingVoiceStage && activeVoiceInfo && activeServerId === activeVoiceInfo.server.id) && (
-        <aside className="hidden lg:flex w-[240px] bg-[#161920] border-l border-white/[0.06] flex-col overflow-y-auto strike-scroll px-3 py-4 space-y-5 shrink-0">
+        <>
+          <div
+            onClick={() => setMemberListOpen(false)}
+            className="xl:hidden fixed inset-0 z-30 bg-black/50"
+          />
+          <aside className="fixed xl:static inset-y-0 right-0 z-40 flex w-[min(256px,82vw)] xl:w-[240px] bg-[#161920] border-l border-white/[0.06] flex-col overflow-y-auto strike-scroll px-3 py-4 space-y-5 shrink-0 shadow-2xl xl:shadow-none">
+            <div className="xl:hidden flex items-center justify-between px-2 pb-2 border-b border-white/[0.06]">
+              <span className="text-xs font-semibold text-white">Members</span>
+              <button
+                type="button"
+                onClick={() => setMemberListOpen(false)}
+                aria-label="Close member list"
+                className="w-7 h-7 rounded-md flex items-center justify-center text-[#8B93A7] hover:text-white hover:bg-white/[0.06]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           {memberRoster.online.length > 0 && (
             <div className="space-y-1">
               <div className="px-2 pb-1 text-[11px] font-semibold text-[#6B7488] tabular-nums">
@@ -1687,18 +1805,19 @@ export function StrikeApp({
               ))}
             </div>
           )}
-        </aside>
+          </aside>
+        </>
       )}
 
       {/* User Profile Popover Modal */}
       {inspectedUser && (
         <div
           onClick={() => setInspectedUser(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 overflow-y-auto"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-xs rounded-2xl overflow-hidden bg-[#181B23] border border-white/[0.1] shadow-2xl"
+            className="w-full max-w-xs max-h-[90dvh] overflow-y-auto strike-scroll rounded-2xl bg-[#181B23] border border-white/[0.1] shadow-2xl my-auto"
           >
             <div
               className="h-20 relative"
@@ -1758,10 +1877,71 @@ export function StrikeApp({
                   {inspectedUser.customStatus}
                 </div>
               )}
-              {inspectedUser.bio && (
+              {inspectedUser.id === me.id ? (
+                <div className="mt-3 pt-3 border-t border-white/[0.06] space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <label
+                      htmlFor="inline-profile-bio"
+                      className="text-[11px] font-semibold text-[#8B93A7]"
+                    >
+                      Bio / About me
+                    </label>
+                    <span className="text-[10px] font-mono text-[#6B7488] tabular-nums">
+                      {bioDraft.length}/{me.plan === 'flare' || me.isOwner ? 380 : 190}
+                    </span>
+                  </div>
+                  <textarea
+                    id="inline-profile-bio"
+                    rows={3}
+                    maxLength={me.plan === 'flare' || me.isOwner ? 380 : 190}
+                    value={bioDraft}
+                    onChange={(e) => {
+                      setBioDraft(e.target.value);
+                      if (bioFeedback) setBioFeedback(null);
+                    }}
+                    placeholder="Write a short bio about yourself…"
+                    className="w-full p-2.5 rounded-lg bg-[#111318] border border-white/[0.1] text-xs text-white placeholder:text-[#5B6478] resize-none focus:border-[#EF5338] focus:outline-none"
+                  />
+                  {bioFeedback && (
+                    <p
+                      className={`text-[11px] ${
+                        bioFeedback.kind === 'ok' ? 'text-[#4ADE80]' : 'text-[#F87171]'
+                      }`}
+                    >
+                      {bioFeedback.text}
+                    </p>
+                  )}
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={savingBio || bioDraft.trim() === (me.bio || '').trim()}
+                      onClick={() => void handleSaveInlineBio()}
+                      className="h-9 rounded-lg bg-[#EF5338] hover:bg-[#DC482E] disabled:opacity-50 text-xs font-semibold text-white transition-colors"
+                    >
+                      {savingBio ? 'Saving…' : 'Save bio'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInspectedUser(null);
+                        setUserSettingsTab('profiles');
+                      }}
+                      className="h-9 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-xs font-semibold text-white transition-colors"
+                    >
+                      Edit profile
+                    </button>
+                  </div>
+                </div>
+              ) : (
                 <div className="mt-3 pt-3 border-t border-white/[0.06] space-y-1">
-                  <div className="text-[11px] font-semibold text-[#8B93A7]">About me</div>
-                  <p className="text-xs leading-relaxed text-[#CBD2DF]">{inspectedUser.bio}</p>
+                  <div className="text-[11px] font-semibold text-[#8B93A7]">Bio / About me</div>
+                  <p
+                    className={`text-xs leading-relaxed ${
+                      inspectedUser.bio ? 'text-[#CBD2DF]' : 'text-[#6B7488] italic'
+                    }`}
+                  >
+                    {inspectedUser.bio || 'No bio added yet.'}
+                  </p>
                 </div>
               )}
               {inspectedUser.id !== me.id && (
@@ -1830,6 +2010,33 @@ export function StrikeApp({
           }}
           onClose={me.profileCompleted ? () => setShowProfileModal(false) : undefined}
           onLogout={onLogout}
+        />
+      )}
+
+      {userSettingsTab && (
+        <UserSettingsModal
+          me={me}
+          users={users}
+          servers={servers}
+          shopItems={shopItems}
+          presetAvatars={initialData.presets.avatars}
+          presetBanners={initialData.presets.banners}
+          prefs={prefs}
+          initialTab={userSettingsTab}
+          onUpdatePrefs={updatePrefs}
+          onResetPrefs={resetPrefs}
+          onUserUpdated={(updatedMe, updatedUser) => {
+            setMe(updatedMe);
+            setUsers((prev) => ({ ...prev, [updatedUser.id]: updatedUser }));
+          }}
+          onOpenFlare={() => {
+            setActiveServerId('home');
+            setActiveDmId(null);
+            setHomeTab('flare');
+          }}
+          onOpenPolicy={onOpenPolicy}
+          onLogout={onLogout}
+          onClose={() => setUserSettingsTab(null)}
         />
       )}
 
@@ -1961,6 +2168,7 @@ export function StrikeApp({
           onAccept={handleAcceptCall}
           onDecline={handleDeclineCall}
           onEnd={handleEndCall}
+          callSoundsEnabled={prefs.callSounds}
         />
       )}
 

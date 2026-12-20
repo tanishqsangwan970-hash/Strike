@@ -24,6 +24,12 @@ import {
   isMessageMentioningMe,
   parseMessageMentions,
 } from '../lib/mentions';
+import {
+  DEFAULT_PREFERENCES,
+  formatMessageClock,
+  formatMessageTimestamp,
+  UserPreferences,
+} from '../lib/preferences';
 import { strikeSocket } from '../lib/ws';
 import {
   FLARE_EXTRA_REACTIONS,
@@ -63,20 +69,15 @@ interface ChatViewProps {
   onMessageDeleted: (messageId: string) => void;
   onOpenUserProfile: (user: PublicUser) => void;
   onStartCall?: (user: PublicUser, video: boolean) => void;
+  prefs?: UserPreferences;
 }
 
-function formatTime(iso: string): string {
-  const date = new Date(iso);
-  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+function formatTime(iso: string, prefs?: UserPreferences): string {
+  return formatMessageClock(iso, prefs?.timeFormat || '12h', prefs?.locale);
 }
 
-function formatFullTimestamp(iso: string): string {
-  const date = new Date(iso);
-  const now = new Date();
-  const isToday = date.toDateString() === now.toDateString();
-  const time = formatTime(iso);
-  if (isToday) return `Today at ${time}`;
-  return `${date.toLocaleDateString([], { month: 'short', day: 'numeric' })} at ${time}`;
+function formatFullTimestamp(iso: string, prefs?: UserPreferences): string {
+  return formatMessageTimestamp(iso, prefs?.timeFormat || '12h', prefs?.locale);
 }
 
 export function ChatView({
@@ -104,6 +105,7 @@ export function ChatView({
   onMessageDeleted,
   onOpenUserProfile,
   onStartCall,
+  prefs = DEFAULT_PREFERENCES,
 }: ChatViewProps) {
   const [draft, setDraft] = useState('');
   const [replyTo, setReplyTo] = useState<Message | null>(null);
@@ -116,6 +118,7 @@ export function ChatView({
   const [showPinned, setShowPinned] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [revealedImages, setRevealedImages] = useState<Set<string>>(() => new Set());
   const [mentionQuery, setMentionQuery] = useState<{ start: number; end: number; query: string } | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [error, setError] = useState('');
@@ -352,7 +355,19 @@ export function ChatView({
     }
   }
 
+  const blockedSet = useMemo(() => new Set(prefs.blockedUserIds), [prefs.blockedUserIds]);
+  const isCompact = prefs.messageDisplay === 'compact';
+  const msgTextSize =
+    prefs.fontSize === 'small'
+      ? 'text-[13px]'
+      : prefs.fontSize === 'large'
+        ? 'text-[17px]'
+        : isCompact
+          ? 'text-[14px]'
+          : 'text-[15px]';
+
   const displayedMessages = messages.filter((msg) => {
+    if (blockedSet.has(msg.authorId)) return false;
     if (showPinned && !msg.pinned) return false;
     if (searchQuery.trim() && !msg.content.toLowerCase().includes(searchQuery.toLowerCase())) {
       return false;
@@ -360,16 +375,18 @@ export function ChatView({
     return true;
   });
 
-  const pinnedCount = messages.filter((m) => m.pinned).length;
-  const typingNames = typingUserIds
-    .filter((id) => id !== myUser.id)
-    .map((id) => users[id]?.displayName)
-    .filter(Boolean);
+  const pinnedCount = messages.filter((m) => m.pinned && !blockedSet.has(m.authorId)).length;
+  const typingNames = prefs.showTypingIndicator
+    ? typingUserIds
+        .filter((id) => id !== myUser.id && !blockedSet.has(id))
+        .map((id) => users[id]?.displayName)
+        .filter(Boolean)
+    : [];
 
   return (
     <div className="flex-1 flex flex-col min-w-0 bg-[#1C2029]">
       {/* Channel / DM header */}
-      <header className="h-12 px-4 border-b border-white/[0.06] flex items-center justify-between gap-3 shrink-0">
+      <header className="h-12 px-2.5 sm:px-4 border-b border-white/[0.06] flex items-center justify-between gap-2 sm:gap-3 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
           <button
             type="button"
@@ -448,7 +465,7 @@ export function ChatView({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search messages"
-                className="w-28 sm:w-40 bg-transparent text-xs text-white placeholder:text-[#5B6478] focus:outline-none"
+                className="w-20 sm:w-40 bg-transparent text-xs text-white placeholder:text-[#5B6478] focus:outline-none"
               />
               <button
                 type="button"
@@ -572,9 +589,11 @@ export function ChatView({
                 key={msg.id}
                 className={`group relative rounded-md px-2 -mx-2 transition-colors ${
                   pingsMe
-                    ? 'bg-[#F59E0B]/[0.09] hover:bg-[#F59E0B]/[0.13] border-l-2 border-[#F59E0B] pl-3'
+                    ? prefs.highContrastMentions
+                      ? 'bg-[#F59E0B]/[0.18] hover:bg-[#F59E0B]/[0.24] border-l-4 border-[#F59E0B] pl-3'
+                      : 'bg-[#F59E0B]/[0.09] hover:bg-[#F59E0B]/[0.13] border-l-2 border-[#F59E0B] pl-3'
                     : 'hover:bg-white/[0.025]'
-                } ${sameAuthorRecent ? 'py-0.5' : 'pt-3 pb-0.5'}`}
+                } ${isCompact ? 'py-0.5' : sameAuthorRecent ? 'py-0.5' : 'pt-3 pb-0.5'}`}
               >
                 {/* Hover action toolbar */}
                 {!isEditing && (
@@ -675,10 +694,30 @@ export function ChatView({
                   </div>
                 )}
 
-                <div className="flex items-start gap-3">
-                  {sameAuthorRecent ? (
+                <div className="flex items-start gap-2.5 sm:gap-3">
+                  {isCompact ? (
+                    <div className="flex items-center gap-1.5 shrink-0 pt-0.5">
+                      <span className="w-[46px] text-[10px] font-mono text-[#6B7488] text-right tabular-nums select-none">
+                        {formatTime(msg.createdAt, prefs)}
+                      </span>
+                      {prefs.showAvatarsInCompact && (
+                        <button
+                          type="button"
+                          onClick={() => author && onOpenUserProfile(author)}
+                          className="shrink-0 rounded-full focus-visible:outline-[#EF5338]"
+                        >
+                          <Avatar
+                            src={author?.avatarUrl}
+                            name={authorName}
+                            size="xs"
+                            frame={author?.avatarFrame}
+                          />
+                        </button>
+                      )}
+                    </div>
+                  ) : sameAuthorRecent ? (
                     <div className="w-10 shrink-0 text-[10px] font-mono text-[#6B7488] opacity-0 group-hover:opacity-100 text-right pt-1 tabular-nums select-none">
-                      {formatTime(msg.createdAt)}
+                      {formatTime(msg.createdAt, prefs)}
                     </div>
                   ) : (
                     <button
@@ -696,7 +735,7 @@ export function ChatView({
                   )}
 
                   <div className="min-w-0 flex-1">
-                    {!sameAuthorRecent && (
+                    {!isCompact && !sameAuthorRecent && (
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <button
                           type="button"
@@ -707,7 +746,7 @@ export function ChatView({
                         </button>
                         <FlareBadge plan={author?.plan} size="xs" />
                         <span className="text-[11px] font-mono text-[#6B7488] tabular-nums ml-0.5">
-                          {formatFullTimestamp(msg.createdAt)}
+                          {formatFullTimestamp(msg.createdAt, prefs)}
                         </span>
                         {msg.pinned && (
                           <span className="text-[11px] text-[#EF5338]">Pinned</span>
@@ -749,7 +788,20 @@ export function ChatView({
                     ) : (
                       <>
                         {msg.content && (
-                          <p className="text-[15px] leading-relaxed text-[#D8DEE9] whitespace-pre-wrap break-words">
+                          <p className={`${msgTextSize} leading-relaxed text-[#D8DEE9] whitespace-pre-wrap break-words`}>
+                            {isCompact && (
+                              <span className="inline-flex items-center gap-1 mr-1.5 align-baseline">
+                                <button
+                                  type="button"
+                                  onClick={() => author && onOpenUserProfile(author)}
+                                  className={`font-semibold hover:underline ${getNameColorClass(author?.nameColor)}`}
+                                >
+                                  {authorName}
+                                </button>
+                                <FlareBadge plan={author?.plan} size="xs" />
+                                <span className="text-[#8B93A7]">:</span>
+                              </span>
+                            )}
                             {parseMessageMentions(msg.content, usernameMap, scopeType === 'channel').map(
                               (token, tIdx) => {
                                 if (token.type !== 'mention') {
@@ -759,7 +811,11 @@ export function ChatView({
                                   return (
                                     <span
                                       key={tIdx}
-                                      className="inline-block px-1 py-px rounded bg-[#F59E0B]/20 text-[#FDE68A] font-semibold"
+                                      className={`inline-block px-1 py-px rounded font-semibold ${
+                                        prefs.highContrastMentions
+                                          ? 'bg-[#F59E0B]/40 text-[#FEF3C7] ring-1 ring-[#F59E0B]/70'
+                                          : 'bg-[#F59E0B]/20 text-[#FDE68A]'
+                                      }`}
                                     >
                                       {token.value}
                                     </span>
@@ -774,7 +830,9 @@ export function ChatView({
                                     onClick={() => targetUser && onOpenUserProfile(targetUser)}
                                     className={`inline-block px-1 py-px rounded font-semibold transition-colors ${
                                       isSelf
-                                        ? 'bg-[#F59E0B]/25 text-[#FDE68A] hover:bg-[#F59E0B]/35'
+                                        ? prefs.highContrastMentions
+                                          ? 'bg-[#F59E0B]/40 text-[#FEF3C7] ring-1 ring-[#F59E0B]/70'
+                                          : 'bg-[#F59E0B]/25 text-[#FDE68A] hover:bg-[#F59E0B]/35'
                                         : 'bg-[#EF5338]/20 text-[#FFB4A3] hover:bg-[#EF5338]/30'
                                     }`}
                                   >
@@ -786,24 +844,44 @@ export function ChatView({
                             {msg.editedAt && (
                               <span className="ml-1.5 text-[11px] text-[#6B7488]">(edited)</span>
                             )}
+                            {isCompact && msg.pinned && (
+                              <span className="ml-1.5 text-[10px] text-[#EF5338]">Pinned</span>
+                            )}
                           </p>
                         )}
                         {msg.attachment && (
-                          <a
-                            href={msg.attachment.url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="mt-2 inline-block max-w-sm rounded-xl overflow-hidden border border-white/[0.08]"
-                          >
-                            <img
-                              src={msg.attachment.url}
-                              alt={msg.attachment.name}
-                              referrerPolicy="no-referrer"
-                              className="max-h-72 w-auto object-cover"
-                            />
-                          </a>
+                          (prefs.showImagesInline && !prefs.filterExplicitPreview) || revealedImages.has(msg.id) ? (
+                            <a
+                              href={msg.attachment.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="mt-2 inline-block max-w-sm rounded-xl overflow-hidden border border-white/[0.08]"
+                            >
+                              <img
+                                src={msg.attachment.url}
+                                alt={msg.attachment.name}
+                                referrerPolicy="no-referrer"
+                                className="max-h-72 w-auto object-cover"
+                              />
+                            </a>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setRevealedImages((prev) => {
+                                  const next = new Set(prev);
+                                  next.add(msg.id);
+                                  return next;
+                                })
+                              }
+                              className="mt-1.5 inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#14171E] border border-white/[0.08] text-xs text-[#CBD2DF] hover:text-white hover:border-white/20"
+                            >
+                              <ImageIcon className="w-3.5 h-3.5 text-[#EF5338]" />
+                              <span>Show image ({msg.attachment.name})</span>
+                            </button>
+                          )
                         )}
-                        {msg.reactions.length > 0 && (
+                        {prefs.showReactions && msg.reactions.length > 0 && (
                           <div className="flex flex-wrap gap-1.5 mt-1.5">
                             {msg.reactions.map((r) => {
                               const reacted = r.userIds.includes(myUser.id);
@@ -1001,6 +1079,15 @@ export function ChatView({
                     setMentionQuery(null);
                     return;
                   }
+                }
+                if (e.key === 'Enter' && !prefs.enterToSend && !e.ctrlKey && !e.metaKey) {
+                  e.preventDefault();
+                  return;
+                }
+                if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !prefs.enterToSend) {
+                  e.preventDefault();
+                  void handleSend(e as unknown as React.FormEvent);
+                  return;
                 }
               }}
               placeholder={

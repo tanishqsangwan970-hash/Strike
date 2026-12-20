@@ -24,6 +24,8 @@ export function AuthView({ onAuthenticated, inviteHint, onOpenPolicy }: AuthView
   const [cooldown, setCooldown] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [deliveryMode, setDeliveryMode] = useState<'smtp' | 'preview' | null>(null);
+  const [previewCode, setPreviewCode] = useState<string | null>(null);
   const [heroFailed, setHeroFailed] = useState(false);
   const inputRefs = useRef<Array<HTMLInputElement | null>>([]);
   const signInRef = useRef<HTMLDivElement | null>(null);
@@ -63,6 +65,8 @@ export function AuthView({ onAuthenticated, inviteHint, onOpenPolicy }: AuthView
     try {
       const res = await api.requestOtp(trimmed);
       setEmail(res.email);
+      setDeliveryMode(res.deliveryMode || (res.previewCode ? 'preview' : 'smtp'));
+      setPreviewCode(res.previewCode || null);
       setCooldown(25);
       setDigits(['', '', '', '', '', '']);
       setStep('otp');
@@ -138,10 +142,10 @@ export function AuthView({ onAuthenticated, inviteHint, onOpenPolicy }: AuthView
   }
 
   return (
-    <div className="h-screen w-full overflow-y-auto strike-scroll bg-[#111318] text-[#E8ECF2] flex flex-col">
+    <div className="h-dvh w-full overflow-y-auto overflow-x-hidden strike-scroll bg-[#111318] text-[#E8ECF2] flex flex-col">
       {/* Sticky Public Header */}
       <header className="sticky top-0 z-30 shrink-0 bg-[#111318]/92 backdrop-blur border-b border-white/[0.06]">
-        <div className="max-w-6xl mx-auto px-5 sm:px-8 h-16 flex items-center justify-between gap-4">
+        <div className="max-w-6xl mx-auto px-4 sm:px-8 h-14 sm:h-16 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 shrink-0">
             <StrikeMark className="w-7 h-7" />
             <span className="font-[var(--font-display)] text-xl font-bold tracking-tight text-white">
@@ -189,7 +193,7 @@ export function AuthView({ onAuthenticated, inviteHint, onOpenPolicy }: AuthView
       </header>
 
       {/* Split Hero + Sign-In Panel */}
-      <section className="w-full shrink-0 grid lg:grid-cols-[1.08fr_1fr] min-h-[calc(100vh-4rem)] border-b border-white/[0.06]">
+      <section className="w-full shrink-0 grid lg:grid-cols-[1.08fr_1fr] min-h-[calc(100dvh-3.5rem)] sm:min-h-[calc(100dvh-4rem)] border-b border-white/[0.06]">
         {/* Editorial studio hero column */}
         <div className="relative hidden lg:flex flex-col justify-between p-12 overflow-hidden bg-[#161920] border-r border-white/[0.06]">
           {!heroFailed ? (
@@ -227,9 +231,9 @@ export function AuthView({ onAuthenticated, inviteHint, onOpenPolicy }: AuthView
         {/* Authentication panel */}
         <div
           ref={signInRef}
-          className="flex flex-col items-center justify-center p-8 sm:p-12 bg-[#111318]"
+          className="flex flex-col items-center justify-center px-4 py-8 sm:p-10 lg:p-12 bg-[#111318]"
         >
-          <div className="w-full max-w-[400px] space-y-8">
+          <div className="w-full max-w-[400px] space-y-6 sm:space-y-8">
             {inviteHint && (
               <div className="rounded-lg border border-[#EF5338]/30 bg-[#EF5338]/10 px-4 py-3 text-sm text-[#F4C4BC]">
                 Sign in to accept your server invite code{' '}
@@ -301,6 +305,8 @@ export function AuthView({ onAuthenticated, inviteHint, onOpenPolicy }: AuthView
                   onClick={() => {
                     setStep('email');
                     setError('');
+                    setPreviewCode(null);
+                    setDeliveryMode(null);
                   }}
                   className="inline-flex items-center gap-1.5 text-sm text-[#8B93A7] hover:text-white transition-colors whitespace-nowrap"
                 >
@@ -313,14 +319,46 @@ export function AuthView({ onAuthenticated, inviteHint, onOpenPolicy }: AuthView
                     Check your code
                   </h2>
                   <p className="text-sm text-[#8B93A7]">
-                    Enter the 6-digit verification code sent to{' '}
-                    <span className="text-[#E8ECF2] font-medium">{email}</span>. Check your inbox
-                    or spam folder.
+                    {deliveryMode === 'preview' && previewCode ? (
+                      <>
+                        Use the 6-digit verification code below to sign in as{' '}
+                        <span className="text-[#E8ECF2] font-medium">{email}</span>.
+                      </>
+                    ) : (
+                      <>
+                        Enter the 6-digit verification code sent to{' '}
+                        <span className="text-[#E8ECF2] font-medium">{email}</span>. Check your inbox
+                        or spam folder.
+                      </>
+                    )}
                   </p>
                 </div>
 
+                {previewCode && (
+                  <div className="rounded-xl border border-[#EF5338]/35 bg-[#EF5338]/10 px-3.5 sm:px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-medium text-[#F4C4BC]">
+                        Verification code (email delivery not configured yet)
+                      </div>
+                      <div className="font-mono text-xl sm:text-2xl font-bold tracking-[0.18em] sm:tracking-[0.2em] text-white tabular-nums mt-0.5">
+                        {previewCode}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDigits(previewCode.slice(0, 6).split(''));
+                        void submitCode(previewCode);
+                      }}
+                      className="px-3.5 py-2 rounded-lg bg-[#EF5338] hover:bg-[#DC482E] text-xs font-semibold text-white whitespace-nowrap shrink-0 transition-colors"
+                    >
+                      Fill code
+                    </button>
+                  </div>
+                )}
+
                 <div
-                  className="grid grid-cols-6 gap-2.5"
+                  className="grid grid-cols-6 gap-1.5 sm:gap-2.5"
                   role="group"
                   aria-label="6-digit verification code"
                 >
@@ -337,7 +375,7 @@ export function AuthView({ onAuthenticated, inviteHint, onOpenPolicy }: AuthView
                       aria-label={`Digit ${index + 1}`}
                       onChange={(e) => handleDigitChange(index, e.target.value)}
                       onKeyDown={(e) => handleDigitKeyDown(index, e)}
-                      className="h-14 w-full text-center rounded-lg bg-[#181B23] border border-white/[0.12] text-xl font-mono font-semibold text-white tabular-nums focus:border-[#EF5338] focus:outline-none transition-colors"
+                      className="h-12 sm:h-14 w-full text-center rounded-lg bg-[#181B23] border border-white/[0.12] text-lg sm:text-xl font-mono font-semibold text-white tabular-nums focus:border-[#EF5338] focus:outline-none transition-colors"
                     />
                   ))}
                 </div>

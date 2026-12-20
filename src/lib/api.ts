@@ -20,8 +20,6 @@ import {
   UserStatus,
 } from '../types';
 
-const SESSION_STORAGE_KEY = 'strike_session_token';
-
 export class ApiError extends Error {
   status: number;
   constructor(message: string, status: number) {
@@ -31,34 +29,10 @@ export class ApiError extends Error {
   }
 }
 
-function readStoredToken(): string | null {
-  try {
-    const val = window.localStorage.getItem(SESSION_STORAGE_KEY);
-    return val && val.length >= 20 ? val : null;
-  } catch {
-    return null;
-  }
-}
-
-function writeStoredToken(token: string | null): void {
-  try {
-    if (token) {
-      window.localStorage.setItem(SESSION_STORAGE_KEY, token);
-    } else {
-      window.localStorage.removeItem(SESSION_STORAGE_KEY);
-    }
-  } catch {
-    // ignore storage errors (e.g. private browsing)
-  }
-}
-
-let sessionToken: string | null = typeof window !== 'undefined' ? readStoredToken() : null;
+let sessionToken: string | null = null;
 
 export function setAuthToken(token: string | null): void {
   sessionToken = token;
-  if (typeof window !== 'undefined') {
-    writeStoredToken(token);
-  }
 }
 
 export function getAuthToken(): string | null {
@@ -68,6 +42,7 @@ export function getAuthToken(): string | null {
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
+    'X-Requested-With': 'strike',
     ...((options.headers as Record<string, string>) || {}),
   };
   if (sessionToken) {
@@ -87,6 +62,8 @@ export const api = {
       ok: boolean;
       email: string;
       expiresInSec: number;
+      deliveryMode?: 'smtp' | 'preview';
+      previewCode?: string;
     }>('/api/auth/request-otp', {
       method: 'POST',
       body: JSON.stringify({ email }),

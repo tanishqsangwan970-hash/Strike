@@ -12,8 +12,10 @@
   body,
   #root {
     height: 100%;
+    height: 100dvh;
     width: 100%;
     overflow: hidden;
+    overflow-x: hidden;
     font-family: var(--font-sans);
     background-color: #111318;
     color: #e8ecf2;
@@ -52,3 +54,69 @@
 .strike-scroll::-webkit-scrollbar-thumb:hover {
   background-color: rgba(255, 255, 255, 0.24);
 }
+
+/* Accessibility: Reduced Motion */
+html.strike-reduce-motion *,
+html.strike-reduce-motion *::before,
+html.strike-reduce-motion *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
+/* Appearance theme presets */
+html[data-strike-theme="midnight"] body,
+html[data-strike-theme="midnight"] #root {
+  background-color: #0b0e18;
+}
+html[data-strike-theme="midnight"] .bg-\[\#1C2029\] {
+  background-color: #111626 !important;
+}
+html[data-strike-theme="midnight"] .bg-\[\#161920\] {
+  background-color: #0d111e !important;
+}
+html[data-strike-theme="midnight"] .bg-\[\#111318\] {
+  background-color: #090c16 !important;
+}
+html[data-strike-theme="midnight"] .bg-\[\#12141A\] {
+  background-color: #0a0d17 !important;
+}
+
+html[data-strike-theme="amoled"] body,
+html[data-strike-theme="amoled"] #root {
+  background-color: #000000;
+}
+html[data-strike-theme="amoled"] .bg-\[\#1C2029\] {
+  background-color: #08090c !important;
+}
+html[data-strike-theme="amoled"] .bg-\[\#161920\] {
+  background-color: #050608 !important;
+}
+html[data-strike-theme="amoled"] .bg-\[\#111318\] {
+  background-color: #000000 !important;
+}
+html[data-strike-theme="amoled"] .bg-\[\#12141A\] {
+  background-color: #030405 !important;
+}
+html[data-strike-theme="amoled"] .bg-\[\#181B23\] {
+  background-color: #0a0b0f !important;
+}
+
+html[data-strike-theme="ash"] body,
+html[data-strike-theme="ash"] #root {
+  background-color: #1b1f29;
+}
+html[data-strike-theme="ash"] .bg-\[\#1C2029\] {
+  background-color: #252b38 !important;
+}
+html[data-strike-theme="ash"] .bg-\[\#161920\] {
+  background-color: #1f2430 !important;
+}
+html[data-strike-theme="ash"] .bg-\[\#111318\] {
+  background-color: #181c26 !important;
+}
+html[data-strike-theme="ash"] .bg-\[\#12141A\] {
+  background-color: #1a1e28 !important;
+}
+

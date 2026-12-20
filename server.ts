@@ -16,13 +16,18 @@ import {
   ChannelRecord,
   FlarePlan,
   FriendshipRecord,
+  GiveawayRecord,
   loadDatabase,
   messageBucketKey,
   MessageRecord,
+  OFFICIAL_OWNER_EMAIL,
   PRESET_AVATARS,
+  QuestRecord,
   sanitizePublicUser,
   saveDatabase,
   ServerRecord,
+  ShopItemCategory,
+  ShopItemRecord,
   UPLOADS_DIR,
   UserRecord,
   UserStatus,
@@ -34,7 +39,9 @@ import {
 dotenv.config();
 
 const PORT = Number(process.env.PORT || 3000);
-const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+const SESSION_COOKIE_NAME = 'strike_session';
+const SESSION_TTL_MS = 90 * 24 * 60 * 60 * 1000; // 90 days
+const SESSION_MAX_AGE_SEC = Math.floor(SESSION_TTL_MS / 1000);
 const OTP_TTL_MS = 5 * 60 * 1000; // 5 minutes
 const OTP_COOLDOWN_MS = 25 * 1000; // 25 seconds
 const MAX_OTP_ATTEMPTS = 5;
@@ -54,13 +61,6 @@ interface OtpChallenge {
   lastSentAt: number;
 }
 
-interface SessionRecord {
-  tokenHash: string;
-  userId: string;
-  email: string;
-  createdAt: number;
-}
-
 interface AuthedRequest extends Request {
   authUser?: UserRecord;
   sessionToken?: string;
@@ -75,8 +75,14 @@ interface WsClient {
 }
 
 const db = loadDatabase();
+if (!db.sessions) db.sessions = {};
+const SESSION_SECRET =
+  process.env.SESSION_SECRET?.trim() || db.sessionSecret || crypto.randomBytes(32).toString('hex');
+if (!db.sessionSecret) {
+  db.sessionSecret = SESSION_SECRET;
+  saveDatabase(db);
+}
 const otpChallenges = new Map<string, OtpChallenge>();
-const sessions = new Map<string, SessionRecord>();
 const wsClients = new Set<WsClient>();
 
 // Clean up expired OTP challenges periodically
@@ -139,24 +145,33 @@ function sanitizeChannelName(input: string): string {
 }
 
 function isSmtpConfigured(): boolean {
-  return Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
+  return Boolean(
+    process.env.SMTP_HOST?.trim() &&
+      process.env.SMTP_USER?.trim() &&
+      process.env.SMTP_PASS?.trim(),
+  );
 }
 
 async function sendOtpEmail(email: string, code: string): Promise<{ sent: boolean; mode: 'smtp' | 'preview' }> {
   if (!isSmtpConfigured()) {
     return { sent: false, mode: 'preview' };
   }
+  const host = process.env.SMTP_HOST!.trim();
+  const port = Number(process.env.SMTP_PORT?.trim() || 587);
+  const user = process.env.SMTP_USER!.trim();
+  const pass = process.env.SMTP_PASS!.trim();
+  const from = process.env.SMTP_FROM?.trim() || user;
   const transporter = nodemailer.createTransport({
-    host: process.env.SMTP_HOST,
-    port: Number(process.env.SMTP_PORT || 587),
-    secure: Number(process.env.SMTP_PORT || 587) === 465,
-    auth: {
-      user: process.env.SMTP_USER,
-      pass: process.env.SMTP_PASS,
-    },
+    host,
+    port,
+    secure: port === 465,
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 15000,
+    auth: { user, pass },
   });
   await transporter.sendMail({
-    from: process.env.SMTP_FROM || process.env.SMTP_USER,
+    from,
     to: email,
     subject: `${code} is your Strike verification code`,
     text: `Your Strike verification code is ${code}. It expires in 5 minutes.`,
@@ -282,6 +297,43 @@ function getMemberRole(server: ServerRecord, userId: string): 'owner' | 'admin' 
   return server.members.find((m) => m.userId === userId)?.role ?? null;
 }
 
+function isOwnerUser(user: UserRecord): boolean {
+  return user.email.toLowerCase() === OFFICIAL_OWNER_EMAIL.toLowerCase();
+}
+
+function sanitizeAuthUser(user: UserRecord) {
+  return {
+    ...sanitizePublicUser(user),
+    email: user.email,
+    sparks: typeof user.sparks === 'number' ? user.sparks : 0,
+    isOwner: isOwnerUser(user),
+  };
+}
+
+function hasShopUnlock(user: UserRecord, category: ShopItemCategory, rewardValue: string): boolean {
+  if (isOwnerUser(user)) return true;
+  const owned = Array.isArray(user.ownedItemIds) ? user.ownedItemIds : [];
+  if (owned.length === 0) return false;
+  return Object.values(db.shopItems || {}).some(
+    (item) =>
+      owned.includes(item.id) &&
+      item.category === category &&
+      item.rewardValue === rewardValue,
+  );
+}
+
+function isSafeHttpUrl(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 function buildUserBootstrap(user: UserRecord) {
   const servers = Object.values(db.servers).filter((s) => isMember(s, user.id));
   const friendships = Object.values(db.friendships).filter(
@@ -318,7 +370,7 @@ function buildUserBootstrap(user: UserRecord) {
   }
 
   return {
-    me: user,
+    me: sanitizeAuthUser(user),
     users,
     servers,
     friendships,
@@ -331,27 +383,132 @@ function buildUserBootstrap(user: UserRecord) {
     },
     smtpConfigured: isSmtpConfigured(),
     officialServer: buildOfficialServerSummary(db),
+    shopItems: Object.values(db.shopItems || {}),
+    quests: Object.values(db.quests || {}),
+    questProgress: Object.values(db.questProgress || {}).filter((p) => p.userId === user.id),
+    giveaways: Object.values(db.giveaways || {}),
   };
 }
 
-function getSessionFromToken(token: string | undefined): UserRecord | null {
+function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) {
+      try {
+        out[key] = decodeURIComponent(val);
+      } catch {
+        out[key] = val;
+      }
+    }
+  }
+  return out;
+}
+
+function isHttpsRequest(req: http.IncomingMessage): boolean {
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  return proto === 'https' || ('encrypted' in req.socket && Boolean((req.socket as { encrypted?: boolean }).encrypted));
+}
+
+function setSessionCookie(req: Request, res: Response, token: string): void {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    `Max-Age=${SESSION_MAX_AGE_SEC}`,
+    'HttpOnly',
+  ];
+  if (isHttpsRequest(req)) {
+    parts.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearSessionCookie(req: Request, res: Response): void {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'Max-Age=0',
+    'HttpOnly',
+  ];
+  if (isHttpsRequest(req)) {
+    parts.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+const SESSION_RENEW_THRESHOLD_MS = 60 * 24 * 60 * 60 * 1000; // renew if under 60 days left
+
+function getSessionFromToken(token: string | undefined): { user: UserRecord; renewed: boolean } | null {
   if (!token || token.length < 20) return null;
   const tokenHash = hashToken(token);
-  const session = sessions.get(tokenHash);
+  const store = db.sessions || {};
+  const session = store[tokenHash];
   if (!session) return null;
+  const now = Date.now();
+  if (session.expiresAt < now) {
+    delete store[tokenHash];
+    saveDatabase(db);
+    return null;
+  }
   const user = db.users[session.userId];
-  return user || null;
+  if (!user) return null;
+  let renewed = false;
+  if (session.expiresAt - now < SESSION_RENEW_THRESHOLD_MS) {
+    session.expiresAt = now + SESSION_TTL_MS;
+    saveDatabase(db);
+    renewed = true;
+  }
+  return { user, renewed };
+}
+
+function isSafeCookieMutation(req: Request): boolean {
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
+    return true;
+  }
+  if (req.headers['x-requested-with'] === 'strike') {
+    return true;
+  }
+  const origin = req.headers.origin;
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+  if (typeof origin === 'string' && host) {
+    try {
+      return new URL(origin).host === host;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
   const header = req.headers.authorization || '';
-  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
-  const user = getSessionFromToken(token);
-  if (!user) {
+  const bearerToken = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+  const cookieToken = parseCookies(req.headers.cookie)[SESSION_COOKIE_NAME] || '';
+  const token = bearerToken || cookieToken;
+  const usedCookie = !bearerToken && Boolean(cookieToken);
+
+  if (usedCookie && !isSafeCookieMutation(req)) {
+    res.status(403).json({ error: 'Cross-site request blocked.' });
+    return;
+  }
+
+  const resolved = getSessionFromToken(token);
+  if (!resolved) {
     res.status(401).json({ error: 'Authentication required. Please sign in again.' });
     return;
   }
-  req.authUser = user;
+  if (resolved.renewed && usedCookie) {
+    setSessionCookie(req, res, token);
+  }
+  req.authUser = resolved.user;
   req.sessionToken = token;
   next();
 }
@@ -400,6 +557,7 @@ function createOrFetchUserByEmail(email: string): UserRecord {
 }
 
 const app = express();
+app.set('trust proxy', 1);
 app.disable('x-powered-by');
 app.use((_req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -552,12 +710,18 @@ app.post('/api/auth/verify-otp', (req, res) => {
   otpChallenges.delete(email);
   const user = createOrFetchUserByEmail(email);
   const token = crypto.randomBytes(32).toString('base64url');
-  sessions.set(hashToken(token), {
-    tokenHash: hashToken(token),
+  const tokenHash = hashToken(token);
+  const now = Date.now();
+  if (!db.sessions) db.sessions = {};
+  db.sessions[tokenHash] = {
+    tokenHash,
     userId: user.id,
     email: user.email,
-    createdAt: Date.now(),
-  });
+    createdAt: now,
+    expiresAt: now + SESSION_TTL_MS,
+  };
+  saveDatabase(db);
+  setSessionCookie(req, res, token);
 
   res.json({
     token,
@@ -566,13 +730,18 @@ app.post('/api/auth/verify-otp', (req, res) => {
 });
 
 app.post('/api/auth/logout', requireAuth, (req: AuthedRequest, res) => {
-  if (req.sessionToken) {
-    sessions.delete(hashToken(req.sessionToken));
+  if (req.sessionToken && db.sessions) {
+    delete db.sessions[hashToken(req.sessionToken)];
+    saveDatabase(db);
   }
+  clearSessionCookie(req, res);
   res.json({ ok: true });
 });
 
 app.get('/api/bootstrap', requireAuth, (req: AuthedRequest, res) => {
+  if (req.sessionToken) {
+    setSessionCookie(req, res, req.sessionToken);
+  }
   res.json(buildUserBootstrap(req.authUser!));
 });
 
@@ -631,12 +800,14 @@ app.patch('/api/profile', requireAuth, (req: AuthedRequest, res) => {
     if ((ALLOWED_FRAMES as readonly string[]).includes(frame)) {
       const requiresFlare = frame === 'solar' || frame === 'crimson' || frame === 'obsidian';
       const requiresBasic = frame === 'ember' || frame === 'mint';
-      if (requiresFlare && user.plan !== 'flare') {
-        res.status(403).json({ error: 'Upgrade to Flare to equip this avatar ring.' });
+      const unlocked =
+        frame === 'none' || isOwnerUser(user) || hasShopUnlock(user, 'frame', frame);
+      if (!unlocked && requiresFlare && user.plan !== 'flare') {
+        res.status(403).json({ error: 'Upgrade to Flare or buy this ring in the Spark Shop.' });
         return;
       }
-      if (requiresBasic && user.plan === 'free') {
-        res.status(403).json({ error: 'Activate Flare Basic or Flare to equip this avatar ring.' });
+      if (!unlocked && requiresBasic && user.plan === 'free') {
+        res.status(403).json({ error: 'Activate Flare Basic or buy this ring in the Spark Shop.' });
         return;
       }
       user.avatarFrame = frame;
@@ -648,12 +819,14 @@ app.patch('/api/profile', requireAuth, (req: AuthedRequest, res) => {
     if ((ALLOWED_NAME_COLORS as readonly string[]).includes(color)) {
       const requiresFlare = color === 'gold' || color === 'sunset' || color === 'ice';
       const requiresBasic = color === 'ember' || color === 'mint';
-      if (requiresFlare && user.plan !== 'flare') {
-        res.status(403).json({ error: 'Upgrade to Flare to use this display name color.' });
+      const unlocked =
+        color === 'default' || isOwnerUser(user) || hasShopUnlock(user, 'name_color', color);
+      if (!unlocked && requiresFlare && user.plan !== 'flare') {
+        res.status(403).json({ error: 'Upgrade to Flare or buy this name color in the Spark Shop.' });
         return;
       }
-      if (requiresBasic && user.plan === 'free') {
-        res.status(403).json({ error: 'Activate Flare Basic or Flare to use this name color.' });
+      if (!unlocked && requiresBasic && user.plan === 'free') {
+        res.status(403).json({ error: 'Activate Flare Basic or buy this name color in the Spark Shop.' });
         return;
       }
       user.nameColor = color;
@@ -663,16 +836,28 @@ app.patch('/api/profile', requireAuth, (req: AuthedRequest, res) => {
   if (body.bannerGradient !== undefined) {
     const grad = String(body.bannerGradient);
     if ((ALLOWED_GRADIENTS as readonly string[]).includes(grad)) {
-      if (grad !== 'none' && user.plan === 'free') {
-        res.status(403).json({ error: 'Gradient profile banners require Flare Basic or Flare.' });
+      const unlocked =
+        grad === 'none' || isOwnerUser(user) || hasShopUnlock(user, 'banner', grad);
+      if (!unlocked && user.plan === 'free') {
+        res.status(403).json({ error: 'Gradient profile banners require Flare or a Spark Shop unlock.' });
         return;
       }
       user.bannerGradient = grad;
     }
   }
 
+  if (body.profileBadge !== undefined) {
+    const badge = String(body.profileBadge).trim().slice(0, 24);
+    if (!badge || hasShopUnlock(user, 'badge', badge)) {
+      user.profileBadge = badge;
+    } else {
+      res.status(403).json({ error: 'Unlock this badge in the Spark Shop first.' });
+      return;
+    }
+  }
+
   if (body.bio !== undefined) {
-    const maxBio = user.plan === 'flare' ? 380 : 190;
+    const maxBio = user.plan === 'flare' || isOwnerUser(user) ? 380 : 190;
     user.bio = String(body.bio).trim().slice(0, maxBio);
   }
 
@@ -705,7 +890,7 @@ app.patch('/api/profile', requireAuth, (req: AuthedRequest, res) => {
     status: onlineIds.has(user.id) ? user.status : 'offline',
   });
 
-  res.json({ me: user, user: publicUser });
+  res.json({ me: sanitizeAuthUser(user), user: publicUser });
 });
 
 // Flare membership plan switching (preview unlock, persisted per account)
@@ -751,7 +936,7 @@ app.post('/api/flare/plan', requireAuth, (req: AuthedRequest, res) => {
   saveDatabase(db);
   const publicUser = sanitizePublicUser(user);
   broadcastToAll({ type: 'user:updated', user: publicUser });
-  res.json({ me: user, user: publicUser });
+  res.json({ me: sanitizeAuthUser(user), user: publicUser });
 });
 
 // Server boost toggle (Flare perk)
@@ -789,7 +974,7 @@ app.post('/api/servers/:serverId/boost', requireAuth, (req: AuthedRequest, res) 
   const publicUser = sanitizePublicUser(user);
   broadcastToServer(server.id, { type: 'server:updated', server });
   broadcastToAll({ type: 'user:updated', user: publicUser });
-  res.json({ server, me: user, user: publicUser });
+  res.json({ server, me: sanitizeAuthUser(user), user: publicUser });
 });
 
 // Servers: create
@@ -1929,11 +2114,357 @@ app.get('/api/users/directory', requireAuth, (req: AuthedRequest, res) => {
   res.json({ users: list });
 });
 
+// Sparks Economy, Shop, Quests, Giveaways & Owner Panel routes
+function requireOwner(req: AuthedRequest, res: Response, next: NextFunction): void {
+  if (!req.authUser || !isOwnerUser(req.authUser)) {
+    res.status(403).json({ error: 'Only the Strike owner can perform this action.' });
+    return;
+  }
+  next();
+}
+
+const VALID_SHOP_CATEGORIES: ShopItemCategory[] = ['frame', 'name_color', 'banner', 'badge'];
+
+app.get('/api/economy', requireAuth, (req: AuthedRequest, res) => {
+  const user = req.authUser!;
+  res.json({
+    me: sanitizeAuthUser(user),
+    shopItems: Object.values(db.shopItems || {}),
+    quests: Object.values(db.quests || {}),
+    questProgress: Object.values(db.questProgress || {}).filter((p) => p.userId === user.id),
+    giveaways: Object.values(db.giveaways || {}),
+  });
+});
+
+app.post('/api/shop/:itemId/buy', requireAuth, (req: AuthedRequest, res) => {
+  const user = req.authUser!;
+  const item = (db.shopItems || {})[req.params.itemId];
+  if (!item) {
+    res.status(404).json({ error: 'Shop item not found.' });
+    return;
+  }
+  user.ownedItemIds = Array.isArray(user.ownedItemIds) ? user.ownedItemIds : [];
+  if (user.ownedItemIds.includes(item.id) || isOwnerUser(user)) {
+    res.json({ me: sanitizeAuthUser(user), user: sanitizePublicUser(user), item });
+    return;
+  }
+  const balance = typeof user.sparks === 'number' ? user.sparks : 0;
+  if (balance < item.cost) {
+    res.status(400).json({ error: `You need ${item.cost} Sparks to buy ${item.name}.` });
+    return;
+  }
+  user.sparks = balance - item.cost;
+  user.ownedItemIds.push(item.id);
+  saveDatabase(db);
+  const publicUser = sanitizePublicUser(user);
+  broadcastToAll({ type: 'user:updated', user: publicUser });
+  res.json({ me: sanitizeAuthUser(user), user: publicUser, item });
+});
+
+app.post('/api/owner/shop', requireAuth, requireOwner, (req: AuthedRequest, res) => {
+  const user = req.authUser!;
+  const name = String(req.body?.name || '').trim().slice(0, 48);
+  const description = String(req.body?.description || '').trim().slice(0, 160);
+  const category = req.body?.category as ShopItemCategory;
+  const rewardValue = String(req.body?.rewardValue || '').trim().slice(0, 160);
+  const cost = Math.max(0, Math.min(1000000, Math.round(Number(req.body?.cost || 0))));
+  if (!name || !VALID_SHOP_CATEGORIES.includes(category) || !rewardValue) {
+    res.status(400).json({ error: 'Provide a valid item name, category, and reward value.' });
+    return;
+  }
+  if (!db.shopItems) db.shopItems = {};
+  const item: ShopItemRecord = {
+    id: crypto.randomUUID(),
+    name,
+    description,
+    category,
+    rewardValue,
+    cost,
+    createdBy: user.id,
+    createdAt: new Date().toISOString(),
+  };
+  db.shopItems[item.id] = item;
+  saveDatabase(db);
+  const shopItems = Object.values(db.shopItems);
+  broadcastToAll({ type: 'shop:updated', shopItems });
+  res.status(201).json({ item, shopItems });
+});
+
+app.delete('/api/owner/shop/:itemId', requireAuth, requireOwner, (req: AuthedRequest, res) => {
+  if (!db.shopItems || !db.shopItems[req.params.itemId]) {
+    res.status(404).json({ error: 'Shop item not found.' });
+    return;
+  }
+  delete db.shopItems[req.params.itemId];
+  saveDatabase(db);
+  const shopItems = Object.values(db.shopItems);
+  broadcastToAll({ type: 'shop:updated', shopItems });
+  res.json({ shopItems });
+});
+
+app.post('/api/owner/quests', requireAuth, requireOwner, (req: AuthedRequest, res) => {
+  const user = req.authUser!;
+  const title = String(req.body?.title || '').trim().slice(0, 64);
+  const gameName = String(req.body?.gameName || '').trim().slice(0, 48);
+  const description = String(req.body?.description || '').trim().slice(0, 220);
+  const durationMinutes = Math.max(1, Math.min(1440, Math.round(Number(req.body?.durationMinutes || 15))));
+  const rewardSparks = Math.max(1, Math.min(1000000, Math.round(Number(req.body?.rewardSparks || 100))));
+  const actionUrl = isSafeHttpUrl(req.body?.actionUrl) ? req.body.actionUrl.trim() : undefined;
+  if (!title || !gameName) {
+    res.status(400).json({ error: 'Quest title and game/activity name are required.' });
+    return;
+  }
+  if (!db.quests) db.quests = {};
+  const quest: QuestRecord = {
+    id: crypto.randomUUID(),
+    title,
+    gameName,
+    description,
+    durationMinutes,
+    rewardSparks,
+    actionUrl,
+    active: true,
+    createdBy: user.id,
+    createdAt: new Date().toISOString(),
+  };
+  db.quests[quest.id] = quest;
+  saveDatabase(db);
+  const quests = Object.values(db.quests);
+  broadcastToAll({ type: 'quest:updated', quests });
+  res.status(201).json({ quest, quests });
+});
+
+app.patch('/api/owner/quests/:questId', requireAuth, requireOwner, (req: AuthedRequest, res) => {
+  const quest = (db.quests || {})[req.params.questId];
+  if (!quest) {
+    res.status(404).json({ error: 'Quest not found.' });
+    return;
+  }
+  if (req.body?.title !== undefined) {
+    const val = String(req.body.title).trim().slice(0, 64);
+    if (val) quest.title = val;
+  }
+  if (req.body?.gameName !== undefined) {
+    const val = String(req.body.gameName).trim().slice(0, 48);
+    if (val) quest.gameName = val;
+  }
+  if (req.body?.description !== undefined) {
+    quest.description = String(req.body.description).trim().slice(0, 220);
+  }
+  if (req.body?.durationMinutes !== undefined) {
+    quest.durationMinutes = Math.max(1, Math.min(1440, Math.round(Number(req.body.durationMinutes || 15))));
+  }
+  if (req.body?.rewardSparks !== undefined) {
+    quest.rewardSparks = Math.max(1, Math.min(1000000, Math.round(Number(req.body.rewardSparks || 100))));
+  }
+  if (req.body?.actionUrl !== undefined) {
+    quest.actionUrl = isSafeHttpUrl(req.body.actionUrl) ? req.body.actionUrl.trim() : undefined;
+  }
+  if (req.body?.active !== undefined) {
+    quest.active = Boolean(req.body.active);
+  }
+  saveDatabase(db);
+  const quests = Object.values(db.quests!);
+  broadcastToAll({ type: 'quest:updated', quests });
+  res.json({ quest, quests });
+});
+
+app.delete('/api/owner/quests/:questId', requireAuth, requireOwner, (req: AuthedRequest, res) => {
+  if (!db.quests || !db.quests[req.params.questId]) {
+    res.status(404).json({ error: 'Quest not found.' });
+    return;
+  }
+  delete db.quests[req.params.questId];
+  saveDatabase(db);
+  const quests = Object.values(db.quests);
+  broadcastToAll({ type: 'quest:updated', quests });
+  res.json({ quests });
+});
+
+app.post('/api/quests/:questId/start', requireAuth, (req: AuthedRequest, res) => {
+  const user = req.authUser!;
+  const quest = (db.quests || {})[req.params.questId];
+  if (!quest || !quest.active) {
+    res.status(404).json({ error: 'Active quest not found.' });
+    return;
+  }
+  if (!db.questProgress) db.questProgress = {};
+  const key = `${user.id}:${quest.id}`;
+  if (!db.questProgress[key]) {
+    db.questProgress[key] = {
+      questId: quest.id,
+      userId: user.id,
+      startedAt: new Date().toISOString(),
+    };
+    saveDatabase(db);
+  }
+  res.json({ progress: db.questProgress[key] });
+});
+
+app.post('/api/quests/:questId/claim', requireAuth, (req: AuthedRequest, res) => {
+  const user = req.authUser!;
+  const quest = (db.quests || {})[req.params.questId];
+  if (!quest) {
+    res.status(404).json({ error: 'Quest not found.' });
+    return;
+  }
+  if (!db.questProgress) db.questProgress = {};
+  const key = `${user.id}:${quest.id}`;
+  const prog = db.questProgress[key];
+  if (!prog) {
+    res.status(400).json({ error: 'Start the quest first.' });
+    return;
+  }
+  if (prog.claimedAt) {
+    res.status(400).json({ error: 'Quest reward already claimed.' });
+    return;
+  }
+  const elapsedMs = Date.now() - new Date(prog.startedAt).getTime();
+  if (elapsedMs < quest.durationMinutes * 60 * 1000) {
+    res.status(400).json({ error: 'Quest timer has not finished yet.' });
+    return;
+  }
+  prog.claimedAt = new Date().toISOString();
+  user.sparks = (typeof user.sparks === 'number' ? user.sparks : 0) + quest.rewardSparks;
+  saveDatabase(db);
+  const publicUser = sanitizePublicUser(user);
+  res.json({ me: sanitizeAuthUser(user), user: publicUser, progress: prog, earned: quest.rewardSparks });
+});
+
+app.post('/api/owner/giveaways', requireAuth, requireOwner, (req: AuthedRequest, res) => {
+  const user = req.authUser!;
+  const title = String(req.body?.title || '').trim().slice(0, 64);
+  const description = String(req.body?.description || '').trim().slice(0, 220);
+  const rewardSparks = Math.max(1, Math.min(1000000, Math.round(Number(req.body?.rewardSparks || 100))));
+  const winnerCount = Math.max(1, Math.min(20, Math.round(Number(req.body?.winnerCount || 1))));
+  const durationMinutes = Math.max(1, Math.min(10080, Math.round(Number(req.body?.durationMinutes || 60))));
+  const serverId = typeof req.body?.serverId === 'string' && db.servers[req.body.serverId] ? req.body.serverId : undefined;
+  const channelId =
+    serverId && typeof req.body?.channelId === 'string' && db.servers[serverId].channels.some((c) => c.id === req.body.channelId)
+      ? req.body.channelId
+      : undefined;
+  if (!title) {
+    res.status(400).json({ error: 'Giveaway title is required.' });
+    return;
+  }
+  if (!db.giveaways) db.giveaways = {};
+  const giveaway: GiveawayRecord = {
+    id: crypto.randomUUID(),
+    title,
+    description,
+    serverId,
+    channelId,
+    rewardSparks,
+    winnerCount,
+    endsAt: new Date(Date.now() + durationMinutes * 60 * 1000).toISOString(),
+    status: 'active',
+    entrantIds: [],
+    winnerIds: [],
+    createdBy: user.id,
+    createdAt: new Date().toISOString(),
+  };
+  db.giveaways[giveaway.id] = giveaway;
+  saveDatabase(db);
+  broadcastToAll({ type: 'giveaway:updated', giveaway });
+  res.status(201).json({ giveaway, giveaways: Object.values(db.giveaways) });
+});
+
+app.post('/api/giveaways/:giveawayId/enter', requireAuth, (req: AuthedRequest, res) => {
+  const user = req.authUser!;
+  const giveaway = (db.giveaways || {})[req.params.giveawayId];
+  if (!giveaway) {
+    res.status(404).json({ error: 'Giveaway not found.' });
+    return;
+  }
+  if (giveaway.status !== 'active') {
+    res.status(400).json({ error: 'This giveaway has already ended.' });
+    return;
+  }
+  if (!giveaway.entrantIds.includes(user.id)) {
+    giveaway.entrantIds.push(user.id);
+    saveDatabase(db);
+    broadcastToAll({ type: 'giveaway:updated', giveaway });
+  }
+  res.json({ giveaway });
+});
+
+app.post('/api/owner/giveaways/:giveawayId/draw', requireAuth, requireOwner, (req: AuthedRequest, res) => {
+  const giveaway = (db.giveaways || {})[req.params.giveawayId];
+  if (!giveaway) {
+    res.status(404).json({ error: 'Giveaway not found.' });
+    return;
+  }
+  if (giveaway.status === 'ended') {
+    res.status(400).json({ error: 'Winners have already been drawn.' });
+    return;
+  }
+  const pool = [...giveaway.entrantIds];
+  const winners: string[] = [];
+  while (pool.length > 0 && winners.length < giveaway.winnerCount) {
+    const idx = crypto.randomInt(0, pool.length);
+    const [picked] = pool.splice(idx, 1);
+    winners.push(picked);
+    const winnerUser = db.users[picked];
+    if (winnerUser) {
+      winnerUser.sparks = (typeof winnerUser.sparks === 'number' ? winnerUser.sparks : 0) + giveaway.rewardSparks;
+      broadcastToUsers([winnerUser.id], { type: 'economy:sparks', sparks: winnerUser.sparks });
+    }
+  }
+  giveaway.winnerIds = winners;
+  giveaway.status = 'ended';
+  saveDatabase(db);
+  broadcastToAll({ type: 'giveaway:updated', giveaway });
+  res.json({ giveaway, giveaways: Object.values(db.giveaways!) });
+});
+
+app.delete('/api/owner/giveaways/:giveawayId', requireAuth, requireOwner, (req: AuthedRequest, res) => {
+  if (!db.giveaways || !db.giveaways[req.params.giveawayId]) {
+    res.status(404).json({ error: 'Giveaway not found.' });
+    return;
+  }
+  delete db.giveaways[req.params.giveawayId];
+  saveDatabase(db);
+  broadcastToAll({ type: 'giveaway:deleted', giveawayId: req.params.giveawayId });
+  res.json({ ok: true, giveaways: Object.values(db.giveaways) });
+});
+
+app.post('/api/owner/sparks/grant', requireAuth, requireOwner, (req: AuthedRequest, res) => {
+  const amount = Math.round(Number(req.body?.amount || 0));
+  if (!Number.isFinite(amount) || amount === 0 || Math.abs(amount) > 1000000) {
+    res.status(400).json({ error: 'Enter a valid Spark amount.' });
+    return;
+  }
+  const targetId = typeof req.body?.userId === 'string' ? req.body.userId.trim() : '';
+  const query = typeof req.body?.query === 'string' ? req.body.query.trim().toLowerCase() : '';
+  let target: UserRecord | undefined = targetId ? db.users[targetId] : undefined;
+  if (!target && query) {
+    if (query.includes('@')) {
+      target = Object.values(db.users).find((u) => u.email.toLowerCase() === query);
+    } else if (query.includes('#')) {
+      const [uname, tag] = query.split('#');
+      target = Object.values(db.users).find((u) => u.username === uname.trim() && u.tag === tag.trim());
+    } else {
+      target = Object.values(db.users).find((u) => u.username === query || u.displayName.toLowerCase() === query);
+    }
+  }
+  if (!target) {
+    res.status(404).json({ error: 'Member not found.' });
+    return;
+  }
+  target.sparks = Math.max(0, (typeof target.sparks === 'number' ? target.sparks : 0) + amount);
+  saveDatabase(db);
+  const publicUser = sanitizePublicUser(target);
+  broadcastToUsers([target.id], { type: 'economy:sparks', sparks: target.sparks });
+  broadcastToAll({ type: 'user:updated', user: publicUser });
+  res.json({ user: publicUser, sparks: target.sparks });
+});
+
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server, path: '/ws' });
 
-wss.on('connection', (socket) => {
+wss.on('connection', (socket, req) => {
   let clientRef: WsClient | null = null;
+  const upgradeCookieToken = parseCookies(req.headers.cookie)[SESSION_COOKIE_NAME] || '';
   const authTimeout = setTimeout(() => {
     if (!clientRef) {
       socket.close(4001, 'Auth timeout');
@@ -1949,12 +2480,14 @@ wss.on('connection', (socket) => {
     }
 
     if (data.type === 'auth') {
-      const user = getSessionFromToken(typeof data.token === 'string' ? data.token : undefined);
-      if (!user) {
+      const providedToken = typeof data.token === 'string' && data.token ? data.token : upgradeCookieToken;
+      const resolved = getSessionFromToken(providedToken || undefined);
+      if (!resolved) {
         sendJson(socket, { type: 'auth:error', error: 'Invalid session' });
         socket.close(4003, 'Unauthorized');
         return;
       }
+      const user = resolved.user;
       clearTimeout(authTimeout);
       clientRef = { socket, userId: user.id, muted: false, deafened: false };
       wsClients.add(clientRef);

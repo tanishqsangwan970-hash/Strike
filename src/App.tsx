@@ -133,7 +133,7 @@ export default function App() {
 
   if (checkingSession) {
     return (
-      <div className="h-screen w-screen bg-[#111318] flex flex-col items-center justify-center gap-3 text-[#8B93A7]">
+      <div className="h-dvh w-full bg-[#111318] flex flex-col items-center justify-center gap-3 text-[#8B93A7] px-4">
         <StrikeMark className="w-10 h-10" />
         <span className="text-xs font-medium tracking-wide">Opening Strike…</span>
       </div>
@@ -142,7 +142,7 @@ export default function App() {
 
   if (connectionError && !sessionData) {
     return (
-      <div className="h-screen w-screen bg-[#111318] flex flex-col items-center justify-center gap-4 px-6 text-center">
+      <div className="h-dvh w-full bg-[#111318] flex flex-col items-center justify-center gap-4 px-6 text-center">
         <StrikeMark className="w-10 h-10" />
         <div className="space-y-1 max-w-sm">
           <h1 className="font-[var(--font-display)] text-lg font-bold text-white">

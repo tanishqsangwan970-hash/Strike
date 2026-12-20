@@ -23,6 +23,27 @@
       "sparks": 0,
       "ownedItemIds": [],
       "profileBadge": ""
+    },
+    "ec7481de-fd23-401b-8b52-86ac68995a73": {
+      "id": "ec7481de-fd23-401b-8b52-86ac68995a73",
+      "email": "smoke-test@example.com",
+      "username": "smoketest",
+      "tag": "2880",
+      "displayName": "Smoke Test",
+      "avatarUrl": "/src/assets/images/avatar_preset_mic_1797762124999.jpg",
+      "avatarFrame": "none",
+      "nameColor": "default",
+      "bannerColor": "#3A3347",
+      "bannerGradient": "none",
+      "bio": "Hello from Strike!",
+      "pronouns": "",
+      "customStatus": "",
+      "status": "online",
+      "plan": "free",
+      "availableBoosts": 0,
+      "boostedServerIds": [],
+      "profileCompleted": false,
+      "createdAt": "2026-12-20T14:15:47.943Z"
     }
   },
   "servers": {
@@ -30,7 +51,7 @@
       "id": "d6d49e48-63da-4038-b9b3-085c981b33ce",
       "name": "Strike official",
       "description": "Its an official server for this app.",
-      "iconUrl": "/api/uploads/d0a2b7d1-b6a4-4309-ae33-b49f339183b8.png",
+      "iconUrl": "/assets/strike-official-icon.png",
       "accentColor": "#EF5338",
       "bannerColor": "#1E222B",
       "verificationLevel": "low",

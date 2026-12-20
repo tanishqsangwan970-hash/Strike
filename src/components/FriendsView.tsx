@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, MessageSquare, Phone, Search, UserMinus, UserPlus, Users, X } from 'lucide-react';
+import { Check, Menu, MessageSquare, Phone, Search, UserMinus, UserPlus, Users, X } from 'lucide-react';
 import { api } from '../lib/api';
 import { Friendship, PresenceStatus, PublicUser, STATUS_LABELS } from '../types';
 import { Avatar } from './Avatar';
@@ -13,6 +13,7 @@ interface FriendsViewProps {
   onCallUser?: (user: PublicUser, video: boolean) => void;
   onFriendshipChanged: (friendship: Friendship, extraUsers?: Record<string, PublicUser>) => void;
   onFriendshipRemoved: (friendshipId: string) => void;
+  onToggleMobileNav?: () => void;
 }
 
 export function FriendsView({
@@ -24,6 +25,7 @@ export function FriendsView({
   onCallUser,
   onFriendshipChanged,
   onFriendshipRemoved,
+  onToggleMobileNav,
 }: FriendsViewProps) {
   const [tab, setTab] = useState<'online' | 'all' | 'pending' | 'add'>('online');
   const [search, setSearch] = useState('');
@@ -108,7 +110,17 @@ export function FriendsView({
   return (
     <div className="flex-1 flex flex-col min-w-0 bg-[#1C2029]">
       {/* Header */}
-      <div className="h-12 px-5 border-b border-white/[0.06] flex items-center gap-5 shrink-0 overflow-x-auto">
+      <div className="h-12 px-3 sm:px-5 border-b border-white/[0.06] flex items-center gap-3 sm:gap-5 shrink-0 overflow-x-auto strike-scroll">
+        {onToggleMobileNav && (
+          <button
+            type="button"
+            onClick={onToggleMobileNav}
+            aria-label="Open navigation"
+            className="md:hidden w-8 h-8 rounded-md flex items-center justify-center text-[#8B93A7] hover:text-white hover:bg-white/[0.06] shrink-0"
+          >
+            <Menu className="w-5 h-5" />
+          </button>
+        )}
         <div className="flex items-center gap-2 text-white font-semibold text-sm whitespace-nowrap shrink-0">
           <Users className="w-4 h-4 text-[#8B93A7]" />
           <span>Friends</span>
@@ -120,7 +132,7 @@ export function FriendsView({
               key={item}
               type="button"
               onClick={() => setTab(item)}
-              className={`px-3 py-1 rounded-md text-xs font-medium capitalize transition-colors whitespace-nowrap shrink-0 ${
+              className={`px-2.5 sm:px-3 py-1 rounded-md text-xs font-medium capitalize transition-colors whitespace-nowrap shrink-0 ${
                 tab === item ? 'bg-white/[0.1] text-white' : 'text-[#8B93A7] hover:text-white hover:bg-white/[0.05]'
               }`}
             >
@@ -136,7 +148,7 @@ export function FriendsView({
               setAddError('');
               setAddSuccess('');
             }}
-            className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ml-1 ${
+            className={`px-2.5 sm:px-3 py-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ml-1 ${
               tab === 'add' ? 'bg-[#EF5338]/20 text-[#EF5338]' : 'bg-[#EF5338] hover:bg-[#DC482E] text-white'
             }`}
           >
@@ -146,7 +158,7 @@ export function FriendsView({
       </div>
 
       {/* Body */}
-      <div className="flex-1 overflow-y-auto strike-scroll p-6">
+      <div className="flex-1 overflow-y-auto strike-scroll p-4 sm:p-6">
         {tab === 'add' ? (
           <div className="max-w-xl space-y-6">
             <div className="space-y-1.5">
