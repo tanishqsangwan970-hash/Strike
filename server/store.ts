@@ -175,6 +175,8 @@ export const UPLOADS_DIR = path.resolve(DATA_DIR, 'uploads');
 const DB_PATH = path.resolve(DATA_DIR, 'strike-store.json');
 
 export const OFFICIAL_SERVER_ID = 'd6d49e48-63da-4038-b9b3-085c981b33ce';
+export const OFFICIAL_INVITE_CODE = '62JA5T';
+export const OFFICIAL_OWNER_EMAIL = 'tanishqsangwan970@gmail.com';
 const LEGACY_STRIKE_HUB_ID = 'strike-hub';
 export const PRESET_AVATARS = [
   '/src/assets/images/avatar_preset_fox_1797762121016.jpg',
@@ -182,7 +184,7 @@ export const PRESET_AVATARS = [
   '/src/assets/images/avatar_preset_wave_1797762124595.jpg',
   '/src/assets/images/avatar_preset_mic_1797762124999.jpg',
 ];
-export const STRIKE_OFFICIAL_ICON = '/assets/aistudio/Orange_S_Chat_App_Icon_6f8377dd.png';
+export const STRIKE_OFFICIAL_ICON = '/assets/strike-official-icon.png';
 
 export const ALLOWED_FRAMES = ['none', 'ember', 'solar', 'crimson', 'mint', 'obsidian'] as const;
 export const ALLOWED_NAME_COLORS = ['default', 'ember', 'gold', 'sunset', 'mint', 'ice'] as const;
@@ -206,8 +208,128 @@ export const BANNER_COLORS = [
   '#1F3A33',
 ];
 
+function ensureOfficialServer(db: StrikeDatabase): boolean {
+  let changed = false;
+  let official = findOfficialServer(db);
+  const now = new Date().toISOString();
+
+  if (!official) {
+    const ownerUser = Object.values(db.users).find(
+      (u) => u.email.toLowerCase() === OFFICIAL_OWNER_EMAIL.toLowerCase(),
+    );
+    const announcementsId = '5b22662e-0351-43c2-a96e-b2eea984e0c8';
+    const generalId = 'ea1f4490-7c20-4fb4-9a65-ca19671b509a';
+    const voiceId = '50a801b2-3982-4d8a-afc1-23be591df2a0';
+    const ownerRoleId = '8d95f904-6513-4617-8ccd-05e150413ac7';
+
+    official = {
+      id: OFFICIAL_SERVER_ID,
+      name: 'Strike official',
+      description: 'Its an official server for this app.',
+      iconUrl: STRIKE_OFFICIAL_ICON,
+      accentColor: '#EF5338',
+      bannerColor: '#1E222B',
+      verificationLevel: 'low',
+      explicitFilter: 'members_without_roles',
+      defaultNotifications: 'mentions',
+      systemChannelId: generalId,
+      defaultSlowmodeSec: 0,
+      ownerId: ownerUser ? ownerUser.id : 'system',
+      inviteCode: OFFICIAL_INVITE_CODE,
+      boosts: 0,
+      boostedBy: [],
+      roles: [
+        {
+          id: ownerRoleId,
+          name: 'Owner',
+          color: '#EF5338',
+          hoist: true,
+          permissions: {
+            administrator: true,
+            manageChannels: true,
+            manageMessages: true,
+            manageInvites: true,
+            kickMembers: true,
+            banMembers: true,
+          },
+          createdAt: now,
+        },
+      ],
+      bans: [],
+      customEmojis: [],
+      auditLog: [],
+      members: ownerUser
+        ? [{ userId: ownerUser.id, role: 'owner', roleIds: [ownerRoleId], joinedAt: now }]
+        : [],
+      channels: [
+        {
+          id: announcementsId,
+          serverId: OFFICIAL_SERVER_ID,
+          name: 'announcements',
+          type: 'text',
+          category: 'Information',
+          topic: 'Updates and important notes for members.',
+          createdAt: now,
+        },
+        {
+          id: generalId,
+          serverId: OFFICIAL_SERVER_ID,
+          name: 'general',
+          type: 'text',
+          category: 'Text Channels',
+          topic: 'Welcome to Strike official.',
+          createdAt: now,
+        },
+        {
+          id: voiceId,
+          serverId: OFFICIAL_SERVER_ID,
+          name: 'General Voice',
+          type: 'voice',
+          category: 'Voice Channels',
+          topic: 'Voice hangout room.',
+          createdAt: now,
+        },
+      ],
+      createdAt: now,
+    };
+
+    db.servers[OFFICIAL_SERVER_ID] = official;
+    db.messages[messageBucketKey('channel', announcementsId)] = [];
+    db.messages[messageBucketKey('channel', generalId)] = [];
+    changed = true;
+  }
+
+  // Always ensure the official server's invite code resolves cleanly
+  if (!db.invites[official.inviteCode]) {
+    db.invites[official.inviteCode] = {
+      code: official.inviteCode,
+      serverId: official.id,
+      createdBy: official.ownerId,
+      uses: 0,
+      createdAt: now,
+    };
+    changed = true;
+  }
+
+  // On fresh deploys (e.g. Render) where /data/uploads doesn't contain the uploaded icon,
+  // fall back to the bundled public asset so the official server icon always loads.
+  if (official.iconUrl?.startsWith('/api/uploads/')) {
+    const filename = official.iconUrl.replace('/api/uploads/', '');
+    const filePath = path.resolve(UPLOADS_DIR, filename);
+    if (!fs.existsSync(filePath)) {
+      official.iconUrl = STRIKE_OFFICIAL_ICON;
+      changed = true;
+    }
+  } else if (!official.iconUrl) {
+    official.iconUrl = STRIKE_OFFICIAL_ICON;
+    changed = true;
+  }
+
+  return changed;
+}
+
 function createSeedDb(): StrikeDatabase {
-  return {
+  const db: StrikeDatabase = {
     users: {},
     servers: {},
     messages: {},
@@ -215,6 +337,8 @@ function createSeedDb(): StrikeDatabase {
     dmThreads: {},
     invites: {},
   };
+  ensureOfficialServer(db);
+  return db;
 }
 
 export function ensureStorageDirs(): void {
@@ -288,6 +412,9 @@ export function loadDatabase(): StrikeDatabase {
         s.bans = Array.isArray(s.bans) ? s.bans : [];
         s.customEmojis = Array.isArray(s.customEmojis) ? s.customEmojis : [];
         s.auditLog = Array.isArray(s.auditLog) ? s.auditLog : [];
+      }
+      if (ensureOfficialServer(parsed)) {
+        cleaned = true;
       }
       if (cleaned) {
         saveDatabase(parsed);
@@ -375,11 +502,18 @@ export function findOfficialServer(db: StrikeDatabase): ServerRecord | null {
 export function buildOfficialServerSummary(db: StrikeDatabase): OfficialServerSummary | null {
   const srv = findOfficialServer(db);
   if (!srv) return null;
+  let iconUrl = srv.iconUrl || STRIKE_OFFICIAL_ICON;
+  if (iconUrl.startsWith('/api/uploads/')) {
+    const filename = iconUrl.replace('/api/uploads/', '');
+    if (!fs.existsSync(path.resolve(UPLOADS_DIR, filename))) {
+      iconUrl = STRIKE_OFFICIAL_ICON;
+    }
+  }
   return {
     id: srv.id,
     name: srv.name,
     description: srv.description,
-    iconUrl: srv.iconUrl || STRIKE_OFFICIAL_ICON,
+    iconUrl,
     accentColor: srv.accentColor,
     inviteCode: srv.inviteCode,
     memberCount: srv.members.length,

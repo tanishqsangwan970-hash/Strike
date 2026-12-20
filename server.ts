@@ -14,11 +14,13 @@ import {
   BANNER_COLORS,
   buildOfficialServerSummary,
   ChannelRecord,
+  findOfficialServer,
   FlarePlan,
   FriendshipRecord,
   loadDatabase,
   messageBucketKey,
   MessageRecord,
+  OFFICIAL_OWNER_EMAIL,
   PRESET_AVATARS,
   sanitizePublicUser,
   saveDatabase,
@@ -116,7 +118,7 @@ function isValidImageUrl(url: unknown): url is string {
   if (
     url.startsWith('/api/uploads/') ||
     url.startsWith('/src/assets/') ||
-    url.startsWith('/assets/aistudio/')
+    url.startsWith('/assets/')
   ) {
     return !url.includes('..') && !url.includes('\\');
   }
@@ -356,9 +358,38 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): voi
   next();
 }
 
+function claimOfficialOwnershipIfNeeded(user: UserRecord): void {
+  if (user.email.toLowerCase() !== OFFICIAL_OWNER_EMAIL.toLowerCase()) return;
+  const official = findOfficialServer(db);
+  if (!official) return;
+  let dirty = false;
+  if (official.ownerId === 'system') {
+    official.ownerId = user.id;
+    dirty = true;
+  }
+  if (!isMember(official, user.id)) {
+    const ownerRole = (official.roles || []).find((r) => r.name.toLowerCase() === 'owner');
+    official.members.push({
+      userId: user.id,
+      role: 'owner',
+      roleIds: ownerRole ? [ownerRole.id] : [],
+      joinedAt: new Date().toISOString(),
+    });
+    dirty = true;
+  }
+  if (dirty) {
+    const inv = db.invites[official.inviteCode];
+    if (inv && inv.createdBy === 'system') {
+      inv.createdBy = user.id;
+    }
+    saveDatabase(db);
+  }
+}
+
 function createOrFetchUserByEmail(email: string): UserRecord {
   const existing = Object.values(db.users).find((u) => u.email === email);
   if (existing) {
+    claimOfficialOwnershipIfNeeded(existing);
     return existing;
   }
 
@@ -395,6 +426,7 @@ function createOrFetchUserByEmail(email: string): UserRecord {
   };
 
   db.users[id] = newUser;
+  claimOfficialOwnershipIfNeeded(newUser);
   saveDatabase(db);
   return newUser;
 }
