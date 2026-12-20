@@ -1,5 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AtSign,
   Check,
   Edit3,
   Hash,
@@ -15,6 +16,12 @@ import {
   X,
 } from 'lucide-react';
 import { api, fileToDataUrl } from '../lib/api';
+import {
+  buildUsernameMap,
+  findActiveMentionQuery,
+  isMessageMentioningMe,
+  parseMessageMentions,
+} from '../lib/mentions';
 import { strikeSocket } from '../lib/ws';
 import {
   FLARE_EXTRA_REACTIONS,
@@ -24,6 +31,7 @@ import {
   PresenceStatus,
   PublicUser,
   QUICK_REACTIONS,
+  STATUS_COLORS,
   STATUS_LABELS,
 } from '../types';
 import { Avatar, FlareBadge } from './Avatar';
@@ -36,6 +44,7 @@ interface ChatViewProps {
   dmPeer?: PublicUser;
   myUser: PublicUser;
   users: Record<string, PublicUser>;
+  mentionableUsers: PublicUser[];
   presence: Record<string, PresenceStatus>;
   messages: Message[];
   loading: boolean;
@@ -43,6 +52,8 @@ interface ChatViewProps {
   showMemberToggle: boolean;
   memberListOpen: boolean;
   typingUserIds: string[];
+  pendingMentionHandle?: string | null;
+  onConsumePendingMention?: () => void;
   onToggleMemberList: () => void;
   onToggleMobileNav: () => void;
   onMessageCreated: (msg: Message) => void;
@@ -73,6 +84,7 @@ export function ChatView({
   dmPeer,
   myUser,
   users,
+  mentionableUsers,
   presence,
   messages,
   loading,
@@ -80,6 +92,8 @@ export function ChatView({
   showMemberToggle,
   memberListOpen,
   typingUserIds,
+  pendingMentionHandle,
+  onConsumePendingMention,
   onToggleMemberList,
   onToggleMobileNav,
   onMessageCreated,
@@ -98,11 +112,70 @@ export function ChatView({
   const [showPinned, setShowPinned] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [mentionQuery, setMentionQuery] = useState<{ start: number; end: number; query: string } | null>(null);
+  const [mentionIndex, setMentionIndex] = useState(0);
   const [error, setError] = useState('');
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const typingTimerRef = useRef<number | null>(null);
   const isTypingRef = useRef(false);
+
+  const usernameMap = useMemo(() => buildUsernameMap(users, myUser), [users, myUser]);
+
+  const mentionSuggestions = useMemo(() => {
+    if (!mentionQuery) return [];
+    const q = mentionQuery.query.toLowerCase();
+    const list: Array<
+      | { kind: 'user'; id: string; handle: string; label: string; user: PublicUser }
+      | { kind: 'everyone' | 'here'; id: string; handle: string; label: string; description: string }
+    > = [];
+
+    if (scopeType === 'channel') {
+      if ('everyone'.startsWith(q)) {
+        list.push({
+          kind: 'everyone',
+          id: '__everyone__',
+          handle: 'everyone',
+          label: '@everyone',
+          description: 'Ping all members in this server',
+        });
+      }
+      if ('here'.startsWith(q)) {
+        list.push({
+          kind: 'here',
+          id: '__here__',
+          handle: 'here',
+          label: '@here',
+          description: 'Ping members who are online',
+        });
+      }
+    }
+
+    const sortedMembers = [...mentionableUsers].sort((a, b) => {
+      if (a.id === myUser.id) return 1;
+      if (b.id === myUser.id) return -1;
+      return a.displayName.localeCompare(b.displayName);
+    });
+
+    for (const u of sortedMembers) {
+      if (
+        !q ||
+        u.username.toLowerCase().includes(q) ||
+        u.displayName.toLowerCase().includes(q)
+      ) {
+        list.push({
+          kind: 'user',
+          id: u.id,
+          handle: u.username,
+          label: u.displayName,
+          user: u,
+        });
+      }
+    }
+
+    return list.slice(0, 8);
+  }, [mentionQuery, mentionableUsers, scopeType, myUser.id]);
 
   useEffect(() => {
     setReplyTo(null);
@@ -111,8 +184,22 @@ export function ChatView({
     setReactPickerId(null);
     setSearchQuery('');
     setShowPinned(false);
+    setMentionQuery(null);
+    setMentionIndex(0);
     setError('');
   }, [scopeType, targetId]);
+
+  useEffect(() => {
+    if (!pendingMentionHandle) return;
+    const prefix = draft && !draft.endsWith(' ') ? ' ' : '';
+    const next = `${draft}${prefix}@${pendingMentionHandle} `;
+    setDraft(next);
+    setMentionQuery(null);
+    onConsumePendingMention?.();
+    window.setTimeout(() => {
+      inputRef.current?.focus();
+    }, 0);
+  }, [pendingMentionHandle]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -128,8 +215,11 @@ export function ChatView({
     });
   }
 
-  function handleDraftChange(val: string) {
+  function handleDraftChange(val: string, cursorPos?: number | null) {
     setDraft(val);
+    const active = findActiveMentionQuery(val, cursorPos ?? val.length);
+    setMentionQuery(active);
+    setMentionIndex(0);
     if (val.trim()) {
       notifyTyping(true);
       if (typingTimerRef.current) window.clearTimeout(typingTimerRef.current);
@@ -137,6 +227,43 @@ export function ChatView({
     } else {
       notifyTyping(false);
     }
+  }
+
+  function insertMentionHandle(handle: string) {
+    const token = `@${handle} `;
+    if (mentionQuery) {
+      const next = draft.slice(0, mentionQuery.start) + token + draft.slice(mentionQuery.end);
+      setDraft(next);
+      setMentionQuery(null);
+      setMentionIndex(0);
+      const nextCursor = mentionQuery.start + token.length;
+      window.setTimeout(() => {
+        inputRef.current?.focus();
+        inputRef.current?.setSelectionRange(nextCursor, nextCursor);
+      }, 0);
+      return;
+    }
+    const prefix = draft && !draft.endsWith(' ') ? ' ' : '';
+    const next = `${draft}${prefix}${token}`;
+    setDraft(next);
+    window.setTimeout(() => {
+      inputRef.current?.focus();
+      inputRef.current?.setSelectionRange(next.length, next.length);
+    }, 0);
+  }
+
+  function openMentionPicker() {
+    const input = inputRef.current;
+    const pos = input?.selectionStart ?? draft.length;
+    const needsSpace = pos > 0 && !/\s/.test(draft[pos - 1]);
+    const insert = needsSpace ? ' @' : '@';
+    const next = draft.slice(0, pos) + insert + draft.slice(pos);
+    const nextPos = pos + insert.length;
+    handleDraftChange(next, nextPos);
+    window.setTimeout(() => {
+      inputRef.current?.focus();
+      inputRef.current?.setSelectionRange(nextPos, nextPos);
+    }, 0);
   }
 
   async function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
@@ -170,6 +297,7 @@ export function ChatView({
       });
       onMessageCreated(res.message);
       setDraft('');
+      setMentionQuery(null);
       setReplyTo(null);
       setAttachment(null);
     } catch (err) {
@@ -410,13 +538,16 @@ export function ChatView({
             const replyAuthor = replyTarget ? users[replyTarget.authorId] : undefined;
             const isOwn = msg.authorId === myUser.id;
             const isEditing = editingId === msg.id;
+            const pingsMe = isMessageMentioningMe(msg, myUser, presence[myUser.id] || myUser.status);
 
             return (
               <div
                 key={msg.id}
-                className={`group relative rounded-md px-2 -mx-2 hover:bg-white/[0.025] transition-colors ${
-                  sameAuthorRecent ? 'py-0.5' : 'pt-3 pb-0.5'
-                }`}
+                className={`group relative rounded-md px-2 -mx-2 transition-colors ${
+                  pingsMe
+                    ? 'bg-[#F59E0B]/[0.09] hover:bg-[#F59E0B]/[0.13] border-l-2 border-[#F59E0B] pl-3'
+                    : 'hover:bg-white/[0.025]'
+                } ${sameAuthorRecent ? 'py-0.5' : 'pt-3 pb-0.5'}`}
               >
                 {/* Hover action toolbar */}
                 {!isEditing && (
@@ -437,6 +568,17 @@ export function ChatView({
                     >
                       <Reply className="w-3.5 h-3.5" />
                     </button>
+                    {author && !isOwn && (
+                      <button
+                        type="button"
+                        onClick={() => insertMentionHandle(author.username)}
+                        title={`Ping @${author.username}`}
+                        aria-label={`Ping ${author.displayName}`}
+                        className="w-7 h-7 rounded flex items-center justify-center text-[#8B93A7] hover:text-[#FDE68A] hover:bg-[#F59E0B]/15"
+                      >
+                        <AtSign className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                     {(isOwn || canManageMessages) && (
                       <button
                         type="button"
@@ -581,7 +723,39 @@ export function ChatView({
                       <>
                         {msg.content && (
                           <p className="text-[15px] leading-relaxed text-[#D8DEE9] whitespace-pre-wrap break-words">
-                            {msg.content}
+                            {parseMessageMentions(msg.content, usernameMap, scopeType === 'channel').map(
+                              (token, tIdx) => {
+                                if (token.type !== 'mention') {
+                                  return <React.Fragment key={tIdx}>{token.value}</React.Fragment>;
+                                }
+                                if (token.mentionKind === 'everyone' || token.mentionKind === 'here') {
+                                  return (
+                                    <span
+                                      key={tIdx}
+                                      className="inline-block px-1 py-px rounded bg-[#F59E0B]/20 text-[#FDE68A] font-semibold"
+                                    >
+                                      {token.value}
+                                    </span>
+                                  );
+                                }
+                                const targetUser = token.user;
+                                const isSelf = targetUser?.id === myUser.id;
+                                return (
+                                  <button
+                                    key={tIdx}
+                                    type="button"
+                                    onClick={() => targetUser && onOpenUserProfile(targetUser)}
+                                    className={`inline-block px-1 py-px rounded font-semibold transition-colors ${
+                                      isSelf
+                                        ? 'bg-[#F59E0B]/25 text-[#FDE68A] hover:bg-[#F59E0B]/35'
+                                        : 'bg-[#EF5338]/20 text-[#FFB4A3] hover:bg-[#EF5338]/30'
+                                    }`}
+                                  >
+                                    {token.value}
+                                  </button>
+                                );
+                              },
+                            )}
                             {msg.editedAt && (
                               <span className="ml-1.5 text-[11px] text-[#6B7488]">(edited)</span>
                             )}
@@ -679,48 +853,148 @@ export function ChatView({
           </div>
         )}
 
-        <form
-          onSubmit={(e) => void handleSend(e)}
-          className={`flex items-center gap-2 px-3 py-2 bg-[#252A36] border border-white/[0.06] ${
-            replyTo ? 'rounded-b-xl' : 'rounded-xl'
-          }`}
-        >
-          <button
-            type="button"
-            disabled={uploading}
-            onClick={() => fileRef.current?.click()}
-            title="Attach image"
-            aria-label="Attach image"
-            className="w-8 h-8 rounded-lg flex items-center justify-center text-[#8B93A7] hover:text-white hover:bg-white/[0.08] shrink-0 transition-colors"
-          >
-            <ImageIcon className="w-4 h-4" />
-          </button>
-          <input
-            ref={fileRef}
-            type="file"
-            accept="image/png,image/jpeg,image/webp,image/gif"
-            onChange={handleFileSelect}
-            className="hidden"
-          />
+        <div className="relative">
+          {mentionQuery && mentionSuggestions.length > 0 && (
+            <div
+              role="listbox"
+              aria-label="Mention suggestions"
+              className="absolute bottom-full left-0 right-0 mb-2 z-30 rounded-xl bg-[#14171E] border border-white/[0.1] shadow-2xl overflow-hidden py-1"
+            >
+              <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wide text-[#6B7488]">
+                {scopeType === 'channel' ? 'Ping members or everyone' : 'Ping in direct message'}
+              </div>
+              {mentionSuggestions.map((item, idx) => {
+                const selected = idx === mentionIndex;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    onMouseEnter={() => setMentionIndex(idx)}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      insertMentionHandle(item.handle);
+                    }}
+                    className={`w-full px-3 py-2 flex items-center justify-between gap-3 text-left transition-colors ${
+                      selected ? 'bg-white/[0.09] text-white' : 'text-[#CBD2DF] hover:bg-white/[0.05]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      {item.kind === 'user' ? (
+                        <div className="relative shrink-0">
+                          <Avatar src={item.user.avatarUrl} name={item.user.displayName} size="xs" />
+                          <span
+                            className={`absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full border border-[#14171E] ${
+                              STATUS_COLORS[presence[item.user.id] || 'offline']
+                            }`}
+                          />
+                        </div>
+                      ) : (
+                        <div className="w-6 h-6 rounded-full bg-[#F59E0B]/20 text-[#FDE68A] flex items-center justify-center shrink-0">
+                          <AtSign className="w-3.5 h-3.5" />
+                        </div>
+                      )}
+                      <span className="text-sm font-medium truncate">
+                        {item.kind === 'user' ? item.user.displayName : item.label}
+                      </span>
+                    </div>
+                    <span className="text-xs font-mono text-[#6B7488] truncate shrink-0">
+                      {item.kind === 'user' ? `@${item.user.username}` : item.description}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
-          <input
-            type="text"
-            value={draft}
-            onChange={(e) => handleDraftChange(e.target.value)}
-            placeholder={scopeType === 'channel' ? `Message #${title}` : `Message @${title}`}
-            maxLength={2000}
-            className="flex-1 bg-transparent text-[15px] text-white placeholder:text-[#6B7488] focus:outline-none min-w-0"
-          />
-
-          <button
-            type="submit"
-            disabled={sending || uploading || (!draft.trim() && !attachment)}
-            aria-label="Send message"
-            className="w-8 h-8 rounded-lg bg-[#EF5338] hover:bg-[#DC482E] disabled:bg-white/[0.08] disabled:text-[#6B7488] text-white flex items-center justify-center shrink-0 transition-colors"
+          <form
+            onSubmit={(e) => void handleSend(e)}
+            className={`flex items-center gap-2 px-3 py-2 bg-[#252A36] border border-white/[0.06] ${
+              replyTo ? 'rounded-b-xl' : 'rounded-xl'
+            }`}
           >
-            <Send className="w-4 h-4" />
-          </button>
-        </form>
+            <button
+              type="button"
+              disabled={uploading}
+              onClick={() => fileRef.current?.click()}
+              title="Attach image"
+              aria-label="Attach image"
+              className="w-8 h-8 rounded-lg flex items-center justify-center text-[#8B93A7] hover:text-white hover:bg-white/[0.08] shrink-0 transition-colors"
+            >
+              <ImageIcon className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={openMentionPicker}
+              title="Ping someone (@)"
+              aria-label="Mention someone"
+              className="w-8 h-8 rounded-lg flex items-center justify-center text-[#8B93A7] hover:text-[#FDE68A] hover:bg-[#F59E0B]/15 shrink-0 transition-colors"
+            >
+              <AtSign className="w-4 h-4" />
+            </button>
+            <input
+              ref={fileRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif"
+              onChange={handleFileSelect}
+              className="hidden"
+            />
+
+            <input
+              ref={inputRef}
+              type="text"
+              value={draft}
+              onChange={(e) => handleDraftChange(e.target.value, e.target.selectionStart)}
+              onClick={(e) => {
+                const target = e.target as HTMLInputElement;
+                const active = findActiveMentionQuery(target.value, target.selectionStart ?? target.value.length);
+                setMentionQuery(active);
+              }}
+              onKeyDown={(e) => {
+                if (mentionQuery && mentionSuggestions.length > 0) {
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    setMentionIndex((i) => (i + 1) % mentionSuggestions.length);
+                    return;
+                  }
+                  if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setMentionIndex((i) => (i - 1 + mentionSuggestions.length) % mentionSuggestions.length);
+                    return;
+                  }
+                  if (e.key === 'Enter' || e.key === 'Tab') {
+                    e.preventDefault();
+                    const picked = mentionSuggestions[mentionIndex] || mentionSuggestions[0];
+                    if (picked) insertMentionHandle(picked.handle);
+                    return;
+                  }
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setMentionQuery(null);
+                    return;
+                  }
+                }
+              }}
+              placeholder={
+                scopeType === 'channel'
+                  ? `Message #${title} (type @ to ping)`
+                  : `Message @${title} (type @ to ping)`
+              }
+              maxLength={2000}
+              className="flex-1 bg-transparent text-[15px] text-white placeholder:text-[#6B7488] focus:outline-none min-w-0"
+            />
+
+            <button
+              type="submit"
+              disabled={sending || uploading || (!draft.trim() && !attachment)}
+              aria-label="Send message"
+              className="w-8 h-8 rounded-lg bg-[#EF5338] hover:bg-[#DC482E] disabled:bg-white/[0.08] disabled:text-[#6B7488] text-white flex items-center justify-center shrink-0 transition-colors"
+            >
+              <Send className="w-4 h-4" />
+            </button>
+          </form>
+        </div>
 
         <div className="h-4 mt-1 px-1 text-[11px] text-[#8B93A7]">
           {typingNames.length > 0 && (

@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AtSign,
   Award,
   ChevronDown,
   Compass,
@@ -24,6 +25,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { isMessageMentioningMe, playPingSound } from '../lib/mentions';
 import { strikeSocket } from '../lib/ws';
 import {
   AuthUser,
@@ -110,6 +112,17 @@ export function StrikeApp({
   const [messagesMap, setMessagesMap] = useState<Record<string, Message[]>>({});
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [typingMap, setTypingMap] = useState<Record<string, string[]>>({});
+  const [unreadPings, setUnreadPings] = useState<Record<string, number>>({});
+  const [pendingMentionHandle, setPendingMentionHandle] = useState<string | null>(null);
+  const [pingToast, setPingToast] = useState<{
+    id: string;
+    scopeType: 'channel' | 'dm';
+    targetId: string;
+    serverId?: string;
+    senderName: string;
+    locationLabel: string;
+    preview: string;
+  } | null>(null);
 
   // Voice state
   const [joinedVoiceChannelId, setJoinedVoiceChannelId] = useState<string | null>(null);
@@ -123,6 +136,20 @@ export function StrikeApp({
   const [createChannelType, setCreateChannelType] = useState<'text' | 'voice' | null>(null);
   const [showServerSettings, setShowServerSettings] = useState(false);
   const [inspectedUser, setInspectedUser] = useState<PublicUser | null>(null);
+
+  // Keep refs fresh for WebSocket ping handler
+  const meRef = useRef(me);
+  const usersRef = useRef(users);
+  const serversRef = useRef(servers);
+  const presenceRef = useRef(presence);
+  const activeScopeKeyRef = useRef('');
+  const toastTimerRef = useRef<number | null>(null);
+  const seenPingIdsRef = useRef<Set<string>>(new Set());
+
+  meRef.current = me;
+  usersRef.current = users;
+  serversRef.current = servers;
+  presenceRef.current = presence;
 
   const activeServer = useMemo(
     () => (activeServerId === 'home' ? null : servers.find((s) => s.id === activeServerId) || null),
@@ -234,6 +261,49 @@ export function StrikeApp({
           if (list.some((m) => m.id === msg.id)) return prev; // idempotent
           return { ...prev, [key]: [...list, msg] };
         });
+
+        if (!seenPingIdsRef.current.has(msg.id)) {
+          seenPingIdsRef.current.add(msg.id);
+          if (seenPingIdsRef.current.size > 300) {
+            const first = seenPingIdsRef.current.values().next().value;
+            if (first) seenPingIdsRef.current.delete(first);
+          }
+          const currentMe = meRef.current;
+          const currentPresence = presenceRef.current[currentMe.id] || currentMe.status;
+          if (isMessageMentioningMe(msg, currentMe, currentPresence)) {
+            const viewingThis = activeScopeKeyRef.current === key;
+            if (!viewingThis || document.hidden) {
+              playPingSound();
+            }
+            if (!viewingThis) {
+              setUnreadPings((prev) => ({ ...prev, [key]: (prev[key] || 0) + 1 }));
+              const sender = usersRef.current[msg.authorId];
+              let serverId: string | undefined;
+              let locationLabel = 'Direct Message';
+              if (msg.scopeType === 'channel') {
+                for (const s of serversRef.current) {
+                  const ch = s.channels.find((c) => c.id === msg.targetId);
+                  if (ch) {
+                    serverId = s.id;
+                    locationLabel = `#${ch.name} · ${s.name}`;
+                    break;
+                  }
+                }
+              }
+              setPingToast({
+                id: msg.id,
+                scopeType: msg.scopeType,
+                targetId: msg.targetId,
+                serverId,
+                senderName: sender?.displayName || 'Strike Member',
+                locationLabel,
+                preview: msg.content.slice(0, 90),
+              });
+              if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+              toastTimerRef.current = window.setTimeout(() => setPingToast(null), 5500);
+            }
+          }
+        }
         return;
       }
 
@@ -354,6 +424,13 @@ export function StrikeApp({
   useEffect(() => {
     if (!activeScope) return;
     const key = `${activeScope.scopeType}:${activeScope.targetId}`;
+    // Clear unread pings when opening this channel or DM
+    setUnreadPings((prev) => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
     let cancelled = false;
     setLoadingMessages(!messagesMap[key]);
     api
@@ -506,11 +583,61 @@ export function StrikeApp({
   }, [activeServer, users, presence]);
 
   const activeScopeKey = activeScope ? `${activeScope.scopeType}:${activeScope.targetId}` : '';
+  activeScopeKeyRef.current = activeScopeKey;
   const activeMessages = activeScopeKey ? messagesMap[activeScopeKey] || [] : [];
   const activeTypingIds = activeScopeKey ? typingMap[activeScopeKey] || [] : [];
   const activeDmPeer = activeDmThread
     ? users[activeDmThread.participantIds.find((id) => id !== me.id) || '']
     : undefined;
+
+  const mentionableUsers = useMemo(() => {
+    if (activeScope?.scopeType === 'channel' && activeServer) {
+      return activeServer.members
+        .map((m) => users[m.userId])
+        .filter((u): u is PublicUser => Boolean(u));
+    }
+    const list: PublicUser[] = [];
+    if (activeDmPeer) list.push(activeDmPeer);
+    if (!list.some((u) => u.id === me.id)) list.push(me);
+    return list;
+  }, [activeScope?.scopeType, activeServer, activeDmPeer, users, me]);
+
+  const homePingCount = useMemo(
+    () =>
+      Object.entries(unreadPings)
+        .filter(([k]) => k.startsWith('dm:'))
+        .reduce((sum, [, count]) => sum + count, 0),
+    [unreadPings],
+  );
+  const homeBadgeCount = incomingPendingCount + homePingCount;
+
+  function jumpToPing(toast: NonNullable<typeof pingToast>) {
+    setPingToast(null);
+    if (toast.scopeType === 'channel' && toast.serverId) {
+      setActiveServerId(toast.serverId);
+      setActiveDmId(null);
+      setActiveChannelId(toast.targetId);
+    } else if (toast.scopeType === 'dm') {
+      setActiveServerId('home');
+      setActiveDmId(toast.targetId);
+    }
+  }
+
+  function handleQuickPingUser(target: PublicUser) {
+    if (activeScope?.scopeType === 'channel' && activeServer?.members.some((m) => m.userId === target.id)) {
+      setPendingMentionHandle(target.username);
+      setInspectedUser(null);
+      return;
+    }
+    if (activeScope?.scopeType === 'dm' && activeDmPeer?.id === target.id) {
+      setPendingMentionHandle(target.username);
+      setInspectedUser(null);
+      return;
+    }
+    void handleOpenDm(target.id).then(() => {
+      setPendingMentionHandle(target.username);
+    });
+  }
 
   return (
     <div className="h-screen w-screen flex overflow-hidden bg-[#111318] text-[#E8ECF2] relative">
@@ -555,9 +682,9 @@ export function StrikeApp({
               }`}
             >
               <StrikeMark className="w-7 h-7" />
-              {incomingPendingCount > 0 && (
+              {homeBadgeCount > 0 && (
                 <span className="absolute -bottom-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#DC2626] border-2 border-[#111318] text-[10px] font-bold text-white flex items-center justify-center tabular-nums">
-                  {incomingPendingCount}
+                  {homeBadgeCount > 99 ? '99+' : homeBadgeCount}
                 </span>
               )}
             </button>
@@ -568,6 +695,10 @@ export function StrikeApp({
           {/* User Servers */}
           {servers.map((srv) => {
             const active = activeServerId === srv.id;
+            const serverPings = srv.channels.reduce(
+              (sum, ch) => sum + (unreadPings[`channel:${ch.id}`] || 0),
+              0,
+            );
             const initials = srv.name
               .split(/\s+/)
               .map((w) => w[0])
@@ -578,7 +709,7 @@ export function StrikeApp({
               <div key={srv.id} className="relative group flex items-center justify-center w-full">
                 <span
                   className={`absolute left-0 w-1 bg-white rounded-r-full transition-all ${
-                    active ? 'h-9' : 'h-0 group-hover:h-5'
+                    active ? 'h-9' : serverPings > 0 ? 'h-2.5' : 'h-0 group-hover:h-5'
                   }`}
                 />
                 <button
@@ -587,7 +718,7 @@ export function StrikeApp({
                   title={srv.name}
                   aria-label={srv.name}
                   style={srv.iconUrl ? undefined : { backgroundColor: active ? srv.accentColor : '#1E222B' }}
-                  className={`w-12 h-12 overflow-hidden flex items-center justify-center text-sm font-bold text-white transition-all duration-150 ${
+                  className={`relative w-12 h-12 overflow-hidden flex items-center justify-center text-sm font-bold text-white transition-all duration-150 ${
                     active ? 'rounded-2xl' : 'rounded-[24px] hover:rounded-2xl hover:opacity-95'
                   }`}
                 >
@@ -602,6 +733,11 @@ export function StrikeApp({
                     <span>{initials}</span>
                   )}
                 </button>
+                {serverPings > 0 && (
+                  <span className="pointer-events-none absolute -bottom-0.5 right-2 min-w-[18px] h-[18px] px-1 rounded-full bg-[#DC2626] border-2 border-[#111318] text-[10px] font-bold text-white flex items-center justify-center tabular-nums">
+                    {serverPings > 99 ? '99+' : serverPings}
+                  </span>
+                )}
               </div>
             );
           })}
@@ -757,6 +893,7 @@ export function StrikeApp({
                       const selected = isText && activeChannelId === ch.id;
                       const voiceMembers = !isText ? voiceStates[ch.id] || [] : [];
                       const isJoinedHere = joinedVoiceChannelId === ch.id;
+                      const chPings = isText ? unreadPings[`channel:${ch.id}`] || 0 : 0;
 
                       return (
                         <div key={ch.id}>
@@ -770,22 +907,31 @@ export function StrikeApp({
                                 joinVoiceChannel(ch.id);
                               }
                             }}
-                            className={`w-full px-2 py-1.5 rounded-md flex items-center gap-2 text-sm transition-colors ${
+                            className={`w-full px-2 py-1.5 rounded-md flex items-center justify-between gap-2 text-sm transition-colors ${
                               selected || isJoinedHere
                                 ? 'bg-white/[0.09] text-white font-medium'
-                                : 'text-[#8B93A7] hover:text-[#E8ECF2] hover:bg-white/[0.04]'
+                                : chPings > 0
+                                  ? 'text-white font-semibold hover:bg-white/[0.05]'
+                                  : 'text-[#8B93A7] hover:text-[#E8ECF2] hover:bg-white/[0.04]'
                             }`}
                           >
-                            {isText ? (
-                              <Hash className="w-4 h-4 shrink-0 text-[#6B7488]" />
-                            ) : (
-                              <Volume2
-                                className={`w-4 h-4 shrink-0 ${
-                                  isJoinedHere ? 'text-[#16A34A]' : 'text-[#6B7488]'
-                                }`}
-                              />
+                            <span className="flex items-center gap-2 min-w-0">
+                              {isText ? (
+                                <Hash className="w-4 h-4 shrink-0 text-[#6B7488]" />
+                              ) : (
+                                <Volume2
+                                  className={`w-4 h-4 shrink-0 ${
+                                    isJoinedHere ? 'text-[#16A34A]' : 'text-[#6B7488]'
+                                  }`}
+                                />
+                              )}
+                              <span className="truncate">{ch.name}</span>
+                            </span>
+                            {chPings > 0 && (
+                              <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#DC2626] text-[10px] font-bold text-white flex items-center justify-center tabular-nums shrink-0">
+                                {chPings > 99 ? '99+' : chPings}
+                              </span>
                             )}
-                            <span className="truncate">{ch.name}</span>
                           </button>
 
                           {!isText && voiceMembers.length > 0 && (
@@ -987,6 +1133,7 @@ export function StrikeApp({
                       const peer = users[otherId];
                       if (!peer) return null;
                       const selected = activeDmId === thread.id;
+                      const dmPings = unreadPings[`dm:${thread.id}`] || 0;
                       return (
                         <button
                           key={thread.id}
@@ -998,7 +1145,9 @@ export function StrikeApp({
                           className={`w-full px-2 py-1.5 rounded-lg flex items-center gap-2.5 text-left transition-colors ${
                             selected
                               ? 'bg-white/[0.1] text-white'
-                              : 'text-[#8B93A7] hover:text-white hover:bg-white/[0.04]'
+                              : dmPings > 0
+                                ? 'text-white font-semibold hover:bg-white/[0.05]'
+                                : 'text-[#8B93A7] hover:text-white hover:bg-white/[0.04]'
                           }`}
                         >
                           <Avatar
@@ -1017,6 +1166,11 @@ export function StrikeApp({
                               </div>
                             )}
                           </div>
+                          {dmPings > 0 && (
+                            <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#DC2626] text-[10px] font-bold text-white flex items-center justify-center tabular-nums shrink-0">
+                              {dmPings > 99 ? '99+' : dmPings}
+                            </span>
+                          )}
                         </button>
                       );
                     })
@@ -1204,6 +1358,7 @@ export function StrikeApp({
           dmPeer={activeDmPeer}
           myUser={me}
           users={users}
+          mentionableUsers={mentionableUsers}
           presence={presence}
           messages={activeMessages}
           loading={loadingMessages}
@@ -1211,6 +1366,8 @@ export function StrikeApp({
           showMemberToggle={Boolean(activeServer)}
           memberListOpen={memberListOpen}
           typingUserIds={activeTypingIds}
+          pendingMentionHandle={pendingMentionHandle}
+          onConsumePendingMention={() => setPendingMentionHandle(null)}
           onToggleMemberList={() => setMemberListOpen((v) => !v)}
           onToggleMobileNav={() => setMobileNavOpen(true)}
           onMessageCreated={(msg) => {
@@ -1415,11 +1572,19 @@ export function StrikeApp({
                     <MessageSquare className="w-3.5 h-3.5" />
                     <span>Message</span>
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => handleQuickPingUser(inspectedUser)}
+                    className="h-9 rounded-lg bg-[#F59E0B]/15 hover:bg-[#F59E0B]/25 border border-[#F59E0B]/35 text-xs font-semibold text-[#FDE68A] flex items-center justify-center gap-1.5"
+                  >
+                    <AtSign className="w-3.5 h-3.5" />
+                    <span>Ping</span>
+                  </button>
                   {!acceptedFriends.some((f) => f.id === inspectedUser.id) && (
                     <button
                       type="button"
                       onClick={() => void handleQuickAddFriend(inspectedUser)}
-                      className="h-9 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-xs font-semibold text-white flex items-center justify-center gap-1.5"
+                      className="col-span-2 h-9 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-xs font-semibold text-white flex items-center justify-center gap-1.5"
                     >
                       <UserPlus className="w-3.5 h-3.5" />
                       <span>Add friend</span>
@@ -1535,6 +1700,37 @@ export function StrikeApp({
             setHomeTab('flare');
           }}
         />
+      )}
+
+      {/* Live Ping Toast */}
+      {pingToast && (
+        <div
+          role="status"
+          className="fixed top-4 right-4 z-50 max-w-xs w-full rounded-xl bg-[#14171E] border border-[#F59E0B]/40 shadow-2xl overflow-hidden flex items-stretch"
+        >
+          <button
+            type="button"
+            onClick={() => jumpToPing(pingToast)}
+            className="flex-1 px-3.5 py-3 text-left hover:bg-white/[0.04] transition-colors min-w-0"
+          >
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-[#FDE68A]">
+              <AtSign className="w-3.5 h-3.5 text-[#F59E0B] shrink-0" />
+              <span className="truncate">{pingToast.senderName} pinged you</span>
+            </div>
+            <div className="text-[11px] text-[#8B93A7] truncate mt-0.5">{pingToast.locationLabel}</div>
+            {pingToast.preview && (
+              <p className="text-xs text-[#CBD2DF] truncate mt-1">{pingToast.preview}</p>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setPingToast(null)}
+            aria-label="Dismiss ping notification"
+            className="px-2.5 text-[#6B7488] hover:text-white hover:bg-white/[0.05] transition-colors shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
       )}
     </div>
   );
