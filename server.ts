@@ -38,9 +38,9 @@ import {
   generateTag,
   getDmThreadId,
 } from './server/store.ts';
-
+ 
 dotenv.config();
-
+ 
 const PORT = Number(process.env.PORT || 3000);
 const OTP_TTL_MS = 5 * 60 * 1000; // 5 minutes
 const OTP_COOLDOWN_MS = 25 * 1000; // 25 seconds
@@ -48,12 +48,12 @@ const MAX_OTP_ATTEMPTS = 5;
 const MAX_UPLOAD_BYTES = 3 * 1024 * 1024; // 3 MB
 const SESSION_COOKIE_NAME = 'strike_session';
 const SESSION_TTL_MS = 365 * 24 * 60 * 60 * 1000; // 1 year (sliding renewal keeps active accounts signed in)
-
+ 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const USERNAME_RE = /^[a-z0-9_.]{2,24}$/;
 const CHANNEL_RE = /^[a-z0-9-]{2,32}$/;
 const HEX_COLOR_RE = /^#[0-9A-Fa-f]{6}$/;
-
+ 
 interface OtpChallenge {
   email: string;
   codeHash: string;
@@ -62,12 +62,12 @@ interface OtpChallenge {
   attempts: number;
   lastSentAt: number;
 }
-
+ 
 interface AuthedRequest extends Request {
   authUser?: UserRecord;
   sessionToken?: string;
 }
-
+ 
 interface WsClient {
   socket: WebSocket;
   userId: string;
@@ -77,7 +77,7 @@ interface WsClient {
   screenSharing: boolean;
   cameraOn: boolean;
 }
-
+ 
 interface ActiveDmCall {
   callId: string;
   callerId: string;
@@ -87,7 +87,7 @@ interface ActiveDmCall {
   createdAt: number;
   ringTimer?: NodeJS.Timeout;
 }
-
+ 
 const db = loadDatabase();
 if (!db.sessions) db.sessions = {};
 if (!db.sessionSecret || typeof db.sessionSecret !== 'string') {
@@ -98,14 +98,14 @@ const SESSION_SECRET = process.env.SESSION_SECRET || db.sessionSecret;
 const otpChallenges = new Map<string, OtpChallenge>();
 const wsClients = new Set<WsClient>();
 const activeCalls = new Map<string, ActiveDmCall>();
-
+ 
 function findActiveCallForUser(userId: string): ActiveDmCall | undefined {
   for (const call of activeCalls.values()) {
     if (call.callerId === userId || call.calleeId === userId) return call;
   }
   return undefined;
 }
-
+ 
 function endActiveCall(
   callId: string,
   reason: 'ended' | 'declined' | 'missed' | 'disconnected',
@@ -122,7 +122,7 @@ function endActiveCall(
     byUserId,
   });
 }
-
+ 
 // Clean up expired OTP challenges periodically
 setInterval(() => {
   const now = Date.now();
@@ -132,7 +132,7 @@ setInterval(() => {
     }
   }
 }, 60 * 1000).unref();
-
+ 
 // Automatically draw expired active giveaways every 15s
 setInterval(() => {
   const now = Date.now();
@@ -143,29 +143,29 @@ setInterval(() => {
     }
   }
 }, 15 * 1000).unref();
-
+ 
 function hashWithSalt(value: string, salt: string): string {
   return crypto.createHmac('sha256', SESSION_SECRET).update(`${salt}:${value}`).digest('hex');
 }
-
+ 
 function hashToken(token: string): string {
   return crypto.createHmac('sha256', SESSION_SECRET).update(token).digest('hex');
 }
-
+ 
 function safeEqualHex(a: string, b: string): boolean {
   const bufA = Buffer.from(a, 'hex');
   const bufB = Buffer.from(b, 'hex');
   if (bufA.length !== bufB.length) return false;
   return crypto.timingSafeEqual(bufA, bufB);
 }
-
+ 
 function normalizeEmail(input: unknown): string | null {
   if (typeof input !== 'string') return null;
   const email = input.trim().toLowerCase();
   if (email.length > 160 || !EMAIL_RE.test(email)) return null;
   return email;
 }
-
+ 
 function isValidImageUrl(url: unknown): url is string {
   if (typeof url !== 'string' || !url) return false;
   if (
@@ -182,7 +182,7 @@ function isValidImageUrl(url: unknown): url is string {
     return false;
   }
 }
-
+ 
 function sanitizeChannelName(input: string): string {
   return input
     .trim()
@@ -192,37 +192,264 @@ function sanitizeChannelName(input: string): string {
     .replace(/-+/g, '-')
     .slice(0, 32);
 }
-
-function isSmtpConfigured(): boolean {
-  return Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
-}
-
-async function sendOtpEmail(email: string, code: string): Promise<void> {
-  if (!isSmtpConfigured()) {
-    throw new Error('SMTP_NOT_CONFIGURED');
+ 
+type EmailProvider = 'brevo' | 'resend' | 'smtp';
+ 
+function readEnv(name: string): string {
+  const raw = process.env[name];
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1).trim();
   }
-  const transporter = nodemailer.createTransport({
-    host: process.env.SMTP_HOST,
-    port: Number(process.env.SMTP_PORT || 587),
-    secure: Number(process.env.SMTP_PORT || 587) === 465,
-    auth: {
-      user: process.env.SMTP_USER,
-      pass: process.env.SMTP_PASS,
-    },
-  });
-  await transporter.sendMail({
-    from: process.env.SMTP_FROM || process.env.SMTP_USER,
-    to: email,
+  return trimmed;
+}
+ 
+function parseFromAddress(raw: string): { email: string; name?: string } {
+  const match = raw.match(/^\s*([^<>]+?)\s*<\s*([^<>\s]+@[^<>\s]+)\s*>\s*$/);
+  if (match) {
+    return { name: match[1].trim().replace(/^["']|["']$/g, ''), email: match[2].trim() };
+  }
+  return { email: raw.trim() };
+}
+ 
+function getBrevoFromRaw(): string {
+  return readEnv('BREVO_FROM') || readEnv('EMAIL_FROM') || readEnv('SMTP_FROM') || readEnv('SMTP_USER');
+}
+ 
+function getResendFromRaw(): string {
+  return (
+    readEnv('RESEND_FROM') ||
+    readEnv('EMAIL_FROM') ||
+    readEnv('SMTP_FROM') ||
+    'Strike <onboarding@resend.dev>'
+  );
+}
+ 
+function getEmailProvider(): EmailProvider | null {
+  if (readEnv('BREVO_API_KEY') && getBrevoFromRaw()) {
+    return 'brevo';
+  }
+  if (readEnv('RESEND_API_KEY')) {
+    return 'resend';
+  }
+  if (readEnv('SMTP_HOST') && readEnv('SMTP_USER') && readEnv('SMTP_PASS')) {
+    return 'smtp';
+  }
+  return null;
+}
+ 
+function isSmtpConfigured(): boolean {
+  return getEmailProvider() !== null;
+}
+ 
+function buildOtpEmailContent(code: string): { subject: string; text: string; html: string } {
+  return {
     subject: `${code} is your Strike verification code`,
     text: `Your Strike verification code is ${code}. It expires in 5 minutes.`,
     html: `<div style="font-family:sans-serif;background:#12141a;color:#e8ecf2;padding:32px;border-radius:12px;">
       <h2 style="margin:0 0 12px;color:#ef5338;">Strike</h2>
       <p style="margin:0 0 16px;color:#b4bccb;">Use the verification code below to sign in to your account. It expires in 5 minutes.</p>
       <div style="font-size:32px;font-weight:700;letter-spacing:8px;padding:16px 24px;background:#1c2029;border-radius:8px;display:inline-block;color:#ffffff;">${code}</div>
+      <p style="margin:16px 0 0;font-size:12px;color:#8691a6;">If you did not request this code, you can safely ignore this email.</p>
     </div>`,
-  });
+  };
 }
-
+ 
+function createEmailError(code: string, message: string): Error & { code: string } {
+  const err = new Error(message) as Error & { code: string };
+  err.code = code;
+  return err;
+}
+ 
+async function sendViaBrevo(email: string, content: { subject: string; text: string; html: string }): Promise<void> {
+  const apiKey = readEnv('BREVO_API_KEY');
+  const sender = parseFromAddress(getBrevoFromRaw());
+  if (!EMAIL_RE.test(sender.email)) {
+    throw createEmailError('INVALID_SENDER', 'BREVO_FROM / EMAIL_FROM must be a valid verified email address.');
+  }
+  const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: {
+      'api-key': apiKey,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({
+      sender: sender.name ? { name: sender.name, email: sender.email } : { email: sender.email },
+      to: [{ email }],
+      subject: content.subject,
+      textContent: content.text,
+      htmlContent: content.html,
+    }),
+    signal: AbortSignal.timeout(12_000),
+  });
+  if (!response.ok) {
+    const detail = await response.text().catch(() => '');
+    throw createEmailError(`BREVO_HTTP_${response.status}`, detail.slice(0, 240) || `Brevo returned ${response.status}`);
+  }
+}
+ 
+async function sendViaResend(email: string, content: { subject: string; text: string; html: string }): Promise<void> {
+  const apiKey = readEnv('RESEND_API_KEY');
+  const from = getResendFromRaw();
+  const response = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      from,
+      to: [email],
+      subject: content.subject,
+      text: content.text,
+      html: content.html,
+    }),
+    signal: AbortSignal.timeout(12_000),
+  });
+  if (!response.ok) {
+    const detail = await response.text().catch(() => '');
+    throw createEmailError(`RESEND_HTTP_${response.status}`, detail.slice(0, 240) || `Resend returned ${response.status}`);
+  }
+}
+ 
+async function sendViaSmtp(email: string, content: { subject: string; text: string; html: string }): Promise<void> {
+  const host = readEnv('SMTP_HOST');
+  const rawPort = Number(readEnv('SMTP_PORT') || 587);
+  const port = Number.isInteger(rawPort) && rawPort > 0 && rawPort <= 65535 ? rawPort : 587;
+  const user = readEnv('SMTP_USER');
+  const rawPass = readEnv('SMTP_PASS');
+  // Gmail App Passwords are often pasted with spaces (e.g. "abcd efgh ijkl mnop").
+  const pass = host.toLowerCase() === 'smtp.gmail.com' ? rawPass.replace(/\s+/g, '') : rawPass;
+  const secureEnv = readEnv('SMTP_SECURE').toLowerCase();
+  const secure =
+    secureEnv === 'true' || secureEnv === '1'
+      ? true
+      : secureEnv === 'false' || secureEnv === '0'
+        ? false
+        : port === 465;
+  const from = readEnv('EMAIL_FROM') || readEnv('SMTP_FROM') || user;
+ 
+  const transporter = nodemailer.createTransport({
+    host,
+    port,
+    secure,
+    requireTLS: !secure && port === 587,
+    auth: { user, pass },
+    connectionTimeout: 10_000,
+    greetingTimeout: 10_000,
+    socketTimeout: 15_000,
+    tls: { minVersion: 'TLSv1.2' },
+  });
+ 
+  try {
+    await transporter.sendMail({
+      from,
+      to: email,
+      subject: content.subject,
+      text: content.text,
+      html: content.html,
+    });
+  } finally {
+    transporter.close();
+  }
+}
+ 
+async function sendOtpEmail(email: string, code: string): Promise<void> {
+  const provider = getEmailProvider();
+  if (!provider) {
+    throw createEmailError('EMAIL_NOT_CONFIGURED', 'No email delivery provider is configured.');
+  }
+  const content = buildOtpEmailContent(code);
+  if (provider === 'brevo') {
+    await sendViaBrevo(email, content);
+    return;
+  }
+  if (provider === 'resend') {
+    await sendViaResend(email, content);
+    return;
+  }
+  await sendViaSmtp(email, content);
+}
+ 
+function describeEmailError(err: unknown): { status: number; message: string } {
+  const e = err as { code?: string; name?: string; responseCode?: number; message?: string };
+  const code = String(e?.code || '').toUpperCase();
+  const msg = String(e?.message || '');
+  const lowerMsg = msg.toLowerCase();
+ 
+  if (code === 'EMAIL_NOT_CONFIGURED') {
+    return {
+      status: 503,
+      message:
+        'Email verification is not configured on the server. Set BREVO_API_KEY + EMAIL_FROM, RESEND_API_KEY + EMAIL_FROM, or SMTP_HOST/SMTP_USER/SMTP_PASS.',
+    };
+  }
+  if (code === 'INVALID_SENDER') {
+    return {
+      status: 502,
+      message: 'Sender email address is invalid. Check EMAIL_FROM / BREVO_FROM / SMTP_FROM.',
+    };
+  }
+  if (code === 'RESEND_HTTP_403' && lowerMsg.includes('testing emails')) {
+    return {
+      status: 502,
+      message:
+        'Resend sandbox can only send to your own account email. Verify a domain in Resend and set EMAIL_FROM, or switch to Brevo with a verified sender email.',
+    };
+  }
+  if (code === 'EAUTH' || code === 'BREVO_HTTP_401' || code === 'RESEND_HTTP_401' || e?.responseCode === 535) {
+    return {
+      status: 502,
+      message:
+        'Email provider authentication failed. Check your API key or SMTP username/app password.',
+    };
+  }
+  if (
+    code === 'ETIMEDOUT' ||
+    code === 'ECONNECTION' ||
+    code === 'ECONNREFUSED' ||
+    code === 'ESOCKET' ||
+    e?.name === 'TimeoutError' ||
+    e?.name === 'AbortError'
+  ) {
+    return {
+      status: 502,
+      message:
+        'Could not reach the email server (connection timed out). Free hosts like Render block outbound SMTP ports 25/465/587 — use BREVO_API_KEY or RESEND_API_KEY over HTTPS instead.',
+    };
+  }
+  if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
+    return {
+      status: 502,
+      message: 'Email server host could not be found. Check your SMTP_HOST setting.',
+    };
+  }
+  if (
+    code === 'EENVELOPE' ||
+    code.startsWith('BREVO_HTTP_400') ||
+    code.startsWith('RESEND_HTTP_400') ||
+    code.startsWith('RESEND_HTTP_422') ||
+    e?.responseCode === 550 ||
+    e?.responseCode === 553 ||
+    e?.responseCode === 554
+  ) {
+    return {
+      status: 502,
+      message:
+        'The email provider rejected the sender or recipient address. Verify your EMAIL_FROM / SMTP_FROM address in your provider dashboard.',
+    };
+  }
+  return {
+    status: 502,
+    message: 'Could not send verification email. Check your email provider settings and server logs.',
+  };
+}
+ 
 function detectImageExtension(buffer: Buffer): { ext: string; mime: string } | null {
   if (buffer.length < 12) return null;
   // PNG
@@ -246,7 +473,7 @@ function detectImageExtension(buffer: Buffer): { ext: string; mime: string } | n
   }
   return null;
 }
-
+ 
 function getOnlineUserIds(): Set<string> {
   const online = new Set<string>();
   for (const client of wsClients) {
@@ -257,7 +484,7 @@ function getOnlineUserIds(): Set<string> {
   }
   return online;
 }
-
+ 
 function getUserPresenceMap() {
   const onlineIds = getOnlineUserIds();
   const map: Record<string, UserStatus | 'offline'> = {};
@@ -266,7 +493,7 @@ function getUserPresenceMap() {
   }
   return map;
 }
-
+ 
 function getVoiceStateSnapshot() {
   const byChannel: Record<
     string,
@@ -301,13 +528,13 @@ function getVoiceStateSnapshot() {
   }
   return byChannel;
 }
-
+ 
 function sendJson(socket: WebSocket, payload: unknown): void {
   if (socket.readyState === WebSocket.OPEN) {
     socket.send(JSON.stringify(payload));
   }
 }
-
+ 
 function broadcastToAll(payload: unknown): void {
   const raw = JSON.stringify(payload);
   for (const client of wsClients) {
@@ -316,7 +543,7 @@ function broadcastToAll(payload: unknown): void {
     }
   }
 }
-
+ 
 function broadcastToUsers(userIds: Iterable<string>, payload: unknown): void {
   const targetSet = new Set(userIds);
   const raw = JSON.stringify(payload);
@@ -326,7 +553,7 @@ function broadcastToUsers(userIds: Iterable<string>, payload: unknown): void {
     }
   }
 }
-
+ 
 function broadcastToServer(serverId: string, payload: unknown): void {
   const server = db.servers[serverId];
   if (!server) return;
@@ -335,7 +562,7 @@ function broadcastToServer(serverId: string, payload: unknown): void {
     payload,
   );
 }
-
+ 
 function findServerByChannel(channelId: string): { server: ServerRecord; channel: ChannelRecord } | null {
   for (const server of Object.values(db.servers)) {
     const channel = server.channels.find((c) => c.id === channelId);
@@ -343,19 +570,19 @@ function findServerByChannel(channelId: string): { server: ServerRecord; channel
   }
   return null;
 }
-
+ 
 function isMember(server: ServerRecord, userId: string): boolean {
   return server.members.some((m) => m.userId === userId);
 }
-
+ 
 function getMemberRole(server: ServerRecord, userId: string): 'owner' | 'admin' | 'member' | null {
   return server.members.find((m) => m.userId === userId)?.role ?? null;
 }
-
+ 
 function isAppOwner(user: UserRecord): boolean {
   return user.email.toLowerCase() === OFFICIAL_OWNER_EMAIL.toLowerCase();
 }
-
+ 
 function buildAuthMe(user: UserRecord) {
   return {
     ...user,
@@ -365,7 +592,7 @@ function buildAuthMe(user: UserRecord) {
     isOwner: isAppOwner(user),
   };
 }
-
+ 
 function ownsReward(user: UserRecord, category: ShopItemCategory, rewardValue: string): boolean {
   if (isAppOwner(user)) return true;
   const owned = new Set(user.ownedItemIds || []);
@@ -373,20 +600,20 @@ function ownsReward(user: UserRecord, category: ShopItemCategory, rewardValue: s
     (item) => owned.has(item.id) && item.category === category && item.rewardValue === rewardValue,
   );
 }
-
+ 
 function getSortedShopItems(): ShopItemRecord[] {
   return Object.values(db.shopItems || {}).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }
-
+ 
 function getVisibleQuests(user: UserRecord): QuestRecord[] {
   const all = Object.values(db.quests || {}).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   return isAppOwner(user) ? all : all.filter((q) => q.active);
 }
-
+ 
 function getSortedGiveaways(): GiveawayRecord[] {
   return Object.values(db.giveaways || {}).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
-
+ 
 function isSafeHttpUrl(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim();
@@ -401,7 +628,7 @@ function isSafeHttpUrl(raw: unknown): string | undefined {
   }
   return undefined;
 }
-
+ 
 function postSystemAnnouncement(serverId: string | undefined, channelId: string | undefined, actorId: string, content: string): void {
   if (!serverId || !channelId) return;
   const srv = db.servers[serverId];
@@ -429,7 +656,7 @@ function postSystemAnnouncement(serverId: string | undefined, channelId: string 
     { type: 'message:created', message: msg },
   );
 }
-
+ 
 function drawGiveawayWinners(giveaway: GiveawayRecord): boolean {
   if (giveaway.status === 'ended') return false;
   const pool = Array.from(new Set(giveaway.entrantIds || [])).filter((id) => Boolean(db.users[id]));
@@ -442,7 +669,7 @@ function drawGiveawayWinners(giveaway: GiveawayRecord): boolean {
   }
   giveaway.status = 'ended';
   giveaway.winnerIds = winners;
-
+ 
   const winnerNames: string[] = [];
   for (const wid of winners) {
     const w = db.users[wid];
@@ -452,7 +679,7 @@ function drawGiveawayWinners(giveaway: GiveawayRecord): boolean {
     broadcastToAll({ type: 'user:updated', user: sanitizePublicUser(w) });
     broadcastToUsers([w.id], { type: 'economy:sparks', sparks: w.sparks });
   }
-
+ 
   const actorId = db.users[giveaway.createdBy]
     ? giveaway.createdBy
     : Object.values(db.users).find((u) => isAppOwner(u))?.id || winners[0] || '';
@@ -463,19 +690,19 @@ function drawGiveawayWinners(giveaway: GiveawayRecord): boolean {
         : `Giveaway ended: "${giveaway.title}" — No entries were received.`;
     postSystemAnnouncement(giveaway.serverId, giveaway.channelId, actorId, announcement);
   }
-
+ 
   saveDatabase(db);
   broadcastToAll({ type: 'giveaway:updated', giveaway });
   return true;
 }
-
+ 
 function buildUserBootstrap(user: UserRecord) {
   const servers = Object.values(db.servers).filter((s) => isMember(s, user.id));
   const friendships = Object.values(db.friendships).filter(
     (f) => f.requesterId === user.id || f.recipientId === user.id,
   );
   const dmThreads = Object.values(db.dmThreads).filter((t) => t.participantIds.includes(user.id));
-
+ 
   // Collect all relevant users (members of user's servers, friends, DM partners, giveaway winners, self)
   const visibleUserIds = new Set<string>([user.id]);
   for (const server of servers) {
@@ -501,21 +728,21 @@ function buildUserBootstrap(user: UserRecord) {
       visibleUserIds.add(uid);
     }
   }
-
+ 
   const users: Record<string, ReturnType<typeof sanitizePublicUser>> = {};
   for (const uid of visibleUserIds) {
     const u = db.users[uid];
     if (u) users[uid] = sanitizePublicUser(u);
   }
-
+ 
   const presence = getUserPresenceMap();
   const visiblePresence: Record<string, UserStatus | 'offline'> = {};
   for (const uid of visibleUserIds) {
     visiblePresence[uid] = presence[uid] || 'offline';
   }
-
+ 
   const questProgress = Object.values(db.questProgress || {}).filter((p) => p.userId === user.id);
-
+ 
   return {
     me: buildAuthMe(user),
     users,
@@ -536,7 +763,7 @@ function buildUserBootstrap(user: UserRecord) {
     giveaways: getSortedGiveaways(),
   };
 }
-
+ 
 function parseCookies(cookieHeader: string | undefined): Record<string, string> {
   const out: Record<string, string> = {};
   if (!cookieHeader) return out;
@@ -554,7 +781,7 @@ function parseCookies(cookieHeader: string | undefined): Record<string, string> 
   }
   return out;
 }
-
+ 
 function isHttpsRequest(req: Request): boolean {
   const forwarded = String(req.headers['x-forwarded-proto'] || '')
     .split(',')[0]
@@ -562,7 +789,7 @@ function isHttpsRequest(req: Request): boolean {
     .toLowerCase();
   return req.secure || forwarded === 'https';
 }
-
+ 
 function isCrossSiteRequest(req: Request): boolean {
   const fetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
   if (fetchSite === 'cross-site') return true;
@@ -579,7 +806,7 @@ function isCrossSiteRequest(req: Request): boolean {
   }
   return false;
 }
-
+ 
 function setSessionCookie(req: Request, res: Response, token: string): void {
   const maxAgeSec = Math.floor(SESSION_TTL_MS / 1000);
   const https = isHttpsRequest(req);
@@ -595,7 +822,7 @@ function setSessionCookie(req: Request, res: Response, token: string): void {
   if (https && crossSite) attrs.push('Partitioned');
   res.setHeader('Set-Cookie', attrs.join('; '));
 }
-
+ 
 function clearSessionCookie(req: Request, res: Response): void {
   const https = isHttpsRequest(req);
   const crossSite = isCrossSiteRequest(req);
@@ -610,7 +837,7 @@ function clearSessionCookie(req: Request, res: Response): void {
   if (https && crossSite) attrs.push('Partitioned');
   res.setHeader('Set-Cookie', attrs.join('; '));
 }
-
+ 
 function createPersistentSession(user: UserRecord): string {
   const token = crypto.randomBytes(32).toString('base64url');
   const tokenHash = hashToken(token);
@@ -626,7 +853,7 @@ function createPersistentSession(user: UserRecord): string {
   saveDatabase(db);
   return token;
 }
-
+ 
 function deletePersistentSession(token: string | undefined): void {
   if (!token || !db.sessions) return;
   const tokenHash = hashToken(token);
@@ -635,7 +862,7 @@ function deletePersistentSession(token: string | undefined): void {
     saveDatabase(db);
   }
 }
-
+ 
 function getSessionFromToken(token: string | undefined, renew = false): UserRecord | null {
   if (!token || token.length < 20 || !db.sessions) return null;
   const tokenHash = hashToken(token);
@@ -656,7 +883,7 @@ function getSessionFromToken(token: string | undefined, renew = false): UserReco
   }
   return user;
 }
-
+ 
 function extractTokenFromRequest(req: Request): string {
   const header = req.headers.authorization || '';
   if (header.startsWith('Bearer ')) {
@@ -666,7 +893,7 @@ function extractTokenFromRequest(req: Request): string {
   const cookies = parseCookies(req.headers.cookie);
   return cookies[SESSION_COOKIE_NAME] || '';
 }
-
+ 
 function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
   const token = extractTokenFromRequest(req);
   const user = getSessionFromToken(token);
@@ -678,7 +905,7 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): voi
   req.sessionToken = token;
   next();
 }
-
+ 
 function claimOfficialOwnershipIfNeeded(user: UserRecord): void {
   if (user.email.toLowerCase() !== OFFICIAL_OWNER_EMAIL.toLowerCase()) return;
   const official = findOfficialServer(db);
@@ -706,14 +933,14 @@ function claimOfficialOwnershipIfNeeded(user: UserRecord): void {
     saveDatabase(db);
   }
 }
-
+ 
 function createOrFetchUserByEmail(email: string): UserRecord {
   const existing = Object.values(db.users).find((u) => u.email === email);
   if (existing) {
     claimOfficialOwnershipIfNeeded(existing);
     return existing;
   }
-
+ 
   const localPart = email.split('@')[0].toLowerCase().replace(/[^a-z0-9_.]/g, '') || 'player';
   const baseUsername = localPart.slice(0, 20).padEnd(2, 'x');
   const displayName = email
@@ -721,7 +948,7 @@ function createOrFetchUserByEmail(email: string): UserRecord {
     .replace(/[._-]+/g, ' ')
     .replace(/\b\w/g, (ch) => ch.toUpperCase())
     .slice(0, 28);
-
+ 
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
   const newUser: UserRecord = {
@@ -745,13 +972,13 @@ function createOrFetchUserByEmail(email: string): UserRecord {
     profileCompleted: false,
     createdAt: now,
   };
-
+ 
   db.users[id] = newUser;
   claimOfficialOwnershipIfNeeded(newUser);
   saveDatabase(db);
   return newUser;
 }
-
+ 
 const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
@@ -761,7 +988,7 @@ app.use((_req, res, next) => {
   next();
 });
 app.use(express.json({ limit: '15mb' }));
-
+ 
 // Safe uploaded media endpoint
 app.get('/api/uploads/:filename', (req, res) => {
   const filename = req.params.filename;
@@ -782,7 +1009,7 @@ app.get('/api/uploads/:filename', (req, res) => {
   res.setHeader('Cache-Control', 'public, max-age=86400');
   res.sendFile(resolved);
 });
-
+ 
 // Upload image (avatars & chat attachments)
 app.post('/api/uploads', requireAuth, (req: AuthedRequest, res) => {
   const { dataUrl, filename } = req.body || {};
@@ -823,7 +1050,7 @@ app.post('/api/uploads', requireAuth, (req: AuthedRequest, res) => {
     type: detected.mime,
   });
 });
-
+ 
 // Step 1: Request Email OTP
 app.post('/api/auth/request-otp', async (req, res) => {
   const email = normalizeEmail(req.body?.email);
@@ -838,19 +1065,19 @@ app.post('/api/auth/request-otp', async (req, res) => {
     res.status(429).json({ error: `Please wait ${waitSec}s before requesting a new code.` });
     return;
   }
-
+ 
   if (!isSmtpConfigured()) {
     res.status(503).json({
       error:
-        'Email verification service is not configured on the server yet. Please set SMTP_HOST, SMTP_USER, and SMTP_PASS to send OTP emails.',
+        'Email verification service is not configured on the server yet. Set BREVO_API_KEY + EMAIL_FROM, RESEND_API_KEY + EMAIL_FROM, or SMTP_HOST, SMTP_USER, and SMTP_PASS to send OTP emails.',
     });
     return;
   }
-
+ 
   const code = String(crypto.randomInt(100000, 1000000));
   const salt = crypto.randomBytes(16).toString('hex');
   const codeHash = hashWithSalt(code, salt);
-
+ 
   otpChallenges.set(email, {
     email,
     codeHash,
@@ -859,7 +1086,7 @@ app.post('/api/auth/request-otp', async (req, res) => {
     attempts: 0,
     lastSentAt: now,
   });
-
+ 
   try {
     await sendOtpEmail(email, code);
     res.json({
@@ -868,21 +1095,31 @@ app.post('/api/auth/request-otp', async (req, res) => {
       expiresInSec: Math.floor(OTP_TTL_MS / 1000),
     });
   } catch (err) {
-    console.error('OTP email send failed:', err);
+    const e = err as { code?: string; name?: string; responseCode?: number; message?: string };
+    console.error('OTP email send failed:', {
+      provider: getEmailProvider() || 'none',
+      code: e?.code || e?.name || 'UNKNOWN',
+      responseCode: e?.responseCode,
+      detail: typeof e?.message === 'string' ? e.message.slice(0, 240) : undefined,
+    });
     otpChallenges.delete(email);
-    res.status(502).json({ error: 'Could not send verification email. Check your SMTP settings.' });
+    const { status, message } = describeEmailError(err);
+    res.status(status).json({ error: message });
   }
 });
-
+ 
 // Step 2: Verify Email OTP & issue server-verified Bearer token
 app.post('/api/auth/verify-otp', (req, res) => {
   const email = normalizeEmail(req.body?.email);
-  const code = typeof req.body?.code === 'string' ? req.body.code.replace(/\D/g, '') : '';
+  const code =
+    typeof req.body?.code === 'string' || typeof req.body?.code === 'number'
+      ? String(req.body.code).replace(/\D/g, '')
+      : '';
   if (!email || code.length !== 6) {
     res.status(400).json({ error: 'Enter the 6-digit verification code sent to your email.' });
     return;
   }
-
+ 
   const challenge = otpChallenges.get(email);
   if (!challenge) {
     res.status(400).json({ error: 'No active code found for this email. Request a new code.' });
@@ -898,41 +1135,47 @@ app.post('/api/auth/verify-otp', (req, res) => {
     res.status(429).json({ error: 'Too many incorrect attempts. Request a new verification code.' });
     return;
   }
-
+ 
   const candidateHash = hashWithSalt(code, challenge.salt);
   if (!safeEqualHex(candidateHash, challenge.codeHash)) {
     challenge.attempts += 1;
+    if (challenge.attempts >= MAX_OTP_ATTEMPTS) {
+      otpChallenges.delete(email);
+      res.status(429).json({ error: 'Too many incorrect attempts. Request a new verification code.' });
+      return;
+    }
     res.status(401).json({
       error: `Invalid code. ${MAX_OTP_ATTEMPTS - challenge.attempts} attempts remaining.`,
     });
     return;
   }
-
+ 
   otpChallenges.delete(email);
   const user = createOrFetchUserByEmail(email);
   const token = createPersistentSession(user);
   setSessionCookie(req, res, token);
-
+ 
   res.json({
     token,
     ...buildUserBootstrap(user),
   });
 });
-
+ 
 app.post('/api/auth/logout', (req: AuthedRequest, res) => {
   const token = extractTokenFromRequest(req);
   if (token) deletePersistentSession(token);
   clearSessionCookie(req, res);
   res.json({ ok: true });
 });
-
+ 
 app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
     persistence: USING_CUSTOM_DATA_DIR ? 'custom_disk' : 'local_disk',
+    emailProvider: getEmailProvider() || 'none',
   });
 });
-
+ 
 app.get('/api/bootstrap', requireAuth, (req: AuthedRequest, res) => {
   if (req.sessionToken) {
     // Renew sliding session expiry & cookie so active users stay signed in permanently
@@ -941,16 +1184,16 @@ app.get('/api/bootstrap', requireAuth, (req: AuthedRequest, res) => {
   }
   res.json(buildUserBootstrap(req.authUser!));
 });
-
+ 
 app.get('/api/servers/official', requireAuth, (_req: AuthedRequest, res) => {
   res.json({ officialServer: buildOfficialServerSummary(db) });
 });
-
+ 
 // Setup or update profile / avatar / banner / status
 app.patch('/api/profile', requireAuth, (req: AuthedRequest, res) => {
   const user = req.authUser!;
   const body = req.body || {};
-
+ 
   if (body.displayName !== undefined) {
     const val = String(body.displayName).trim().slice(0, 32);
     if (val.length < 1) {
@@ -959,7 +1202,7 @@ app.patch('/api/profile', requireAuth, (req: AuthedRequest, res) => {
     }
     user.displayName = val;
   }
-
+ 
   if (body.username !== undefined) {
     const val = String(body.username).trim().toLowerCase();
     if (!USERNAME_RE.test(val)) {
@@ -977,7 +1220,7 @@ app.patch('/api/profile', requireAuth, (req: AuthedRequest, res) => {
     }
     user.username = val;
   }
-
+ 
   if (body.avatarUrl !== undefined) {
     if (!isValidImageUrl(body.avatarUrl)) {
       res.status(400).json({ error: 'Invalid avatar image URL.' });
@@ -985,13 +1228,13 @@ app.patch('/api/profile', requireAuth, (req: AuthedRequest, res) => {
     }
     user.avatarUrl = body.avatarUrl;
   }
-
+ 
   if (body.bannerColor !== undefined) {
     if (typeof body.bannerColor === 'string' && HEX_COLOR_RE.test(body.bannerColor)) {
       user.bannerColor = body.bannerColor;
     }
   }
-
+ 
   if (body.avatarFrame !== undefined) {
     const frame = String(body.avatarFrame);
     if ((ALLOWED_FRAMES as readonly string[]).includes(frame)) {
@@ -1011,7 +1254,7 @@ app.patch('/api/profile', requireAuth, (req: AuthedRequest, res) => {
       user.avatarFrame = frame;
     }
   }
-
+ 
   if (body.nameColor !== undefined) {
     const color = String(body.nameColor);
     if ((ALLOWED_NAME_COLORS as readonly string[]).includes(color)) {
@@ -1031,7 +1274,7 @@ app.patch('/api/profile', requireAuth, (req: AuthedRequest, res) => {
       user.nameColor = color;
     }
   }
-
+ 
   if (body.bannerGradient !== undefined) {
     const grad = String(body.bannerGradient);
     if ((ALLOWED_GRADIENTS as readonly string[]).includes(grad)) {
@@ -1043,7 +1286,7 @@ app.patch('/api/profile', requireAuth, (req: AuthedRequest, res) => {
       user.bannerGradient = grad;
     }
   }
-
+ 
   if (body.profileBadge !== undefined) {
     const badge = String(body.profileBadge).trim().slice(0, 20);
     if (badge !== '' && !ownsReward(user, 'badge', badge)) {
@@ -1052,31 +1295,31 @@ app.patch('/api/profile', requireAuth, (req: AuthedRequest, res) => {
     }
     user.profileBadge = badge;
   }
-
+ 
   if (body.bio !== undefined) {
     const maxBio = user.plan === 'flare' || isAppOwner(user) ? 380 : 190;
     user.bio = String(body.bio).trim().slice(0, maxBio);
   }
-
+ 
   if (body.pronouns !== undefined) {
     user.pronouns = String(body.pronouns).trim().slice(0, 32);
   }
-
+ 
   if (body.customStatus !== undefined) {
     user.customStatus = String(body.customStatus).trim().slice(0, 64);
   }
-
+ 
   if (body.status !== undefined) {
     const allowed: UserStatus[] = ['online', 'idle', 'dnd', 'invisible'];
     if (allowed.includes(body.status)) {
       user.status = body.status;
     }
   }
-
+ 
   if (body.completeProfile === true) {
     user.profileCompleted = true;
   }
-
+ 
   saveDatabase(db);
   const publicUser = sanitizePublicUser(user);
   broadcastToAll({ type: 'user:updated', user: publicUser });
@@ -1086,17 +1329,17 @@ app.patch('/api/profile', requireAuth, (req: AuthedRequest, res) => {
     userId: user.id,
     status: onlineIds.has(user.id) ? user.status : 'offline',
   });
-
+ 
   res.json({ me: buildAuthMe(user), user: publicUser });
 });
-
+ 
 // Flare membership plan switching (locked until live payment links are connected)
 app.post('/api/flare/plan', requireAuth, (_req: AuthedRequest, res) => {
   res.status(403).json({ error: 'Strike Flare is coming soon.' });
 });
-
+ 
 // ===== Sparks Economy: Shop, Quests, Giveaways & Owner Controls =====
-
+ 
 function requireOwner(req: AuthedRequest, res: Response, next: NextFunction): void {
   const user = req.authUser;
   if (!user || !isAppOwner(user)) {
@@ -1105,7 +1348,7 @@ function requireOwner(req: AuthedRequest, res: Response, next: NextFunction): vo
   }
   next();
 }
-
+ 
 function broadcastQuestsState(): void {
   const allQuests = Object.values(db.quests || {}).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const activeQuests = allQuests.filter((q) => q.active);
@@ -1119,7 +1362,7 @@ function broadcastQuestsState(): void {
     });
   }
 }
-
+ 
 app.get('/api/economy', requireAuth, (req: AuthedRequest, res) => {
   const user = req.authUser!;
   const questProgress = Object.values(db.questProgress || {}).filter((p) => p.userId === user.id);
@@ -1131,7 +1374,7 @@ app.get('/api/economy', requireAuth, (req: AuthedRequest, res) => {
     giveaways: getSortedGiveaways(),
   });
 });
-
+ 
 // Buy a Spark Shop item (owner has unlimited Sparks)
 app.post('/api/shop/:itemId/buy', requireAuth, (req: AuthedRequest, res) => {
   const user = req.authUser!;
@@ -1142,12 +1385,12 @@ app.post('/api/shop/:itemId/buy', requireAuth, (req: AuthedRequest, res) => {
   }
   user.ownedItemIds = Array.isArray(user.ownedItemIds) ? user.ownedItemIds : [];
   user.sparks = typeof user.sparks === 'number' ? user.sparks : 0;
-
+ 
   if (user.ownedItemIds.includes(item.id)) {
     res.status(400).json({ error: 'You already own this item.' });
     return;
   }
-
+ 
   const owner = isAppOwner(user);
   if (!owner) {
     if (user.sparks < item.cost) {
@@ -1158,9 +1401,9 @@ app.post('/api/shop/:itemId/buy', requireAuth, (req: AuthedRequest, res) => {
     }
     user.sparks -= item.cost;
   }
-
+ 
   user.ownedItemIds.push(item.id);
-
+ 
   // Auto-equip newly bought item for instant satisfaction
   if (item.category === 'frame' && (ALLOWED_FRAMES as readonly string[]).includes(item.rewardValue)) {
     user.avatarFrame = item.rewardValue;
@@ -1174,13 +1417,13 @@ app.post('/api/shop/:itemId/buy', requireAuth, (req: AuthedRequest, res) => {
   } else if (item.category === 'badge') {
     user.profileBadge = item.rewardValue;
   }
-
+ 
   saveDatabase(db);
   const publicUser = sanitizePublicUser(user);
   broadcastToAll({ type: 'user:updated', user: publicUser });
   res.json({ me: buildAuthMe(user), user: publicUser, item });
 });
-
+ 
 // Owner: add Spark Shop item
 app.post('/api/owner/shop', requireAuth, requireOwner, (req: AuthedRequest, res) => {
   const user = req.authUser!;
@@ -1189,7 +1432,7 @@ app.post('/api/owner/shop', requireAuth, requireOwner, (req: AuthedRequest, res)
   const category = String(req.body?.category || '') as ShopItemCategory;
   const rawReward = String(req.body?.rewardValue || '').trim();
   const cost = Math.round(Number(req.body?.cost));
-
+ 
   if (name.length < 2) {
     res.status(400).json({ error: 'Item name must be at least 2 characters.' });
     return;
@@ -1219,7 +1462,7 @@ app.post('/api/owner/shop', requireAuth, requireOwner, (req: AuthedRequest, res)
     res.status(400).json({ error: 'Badge label must be 2–20 characters.' });
     return;
   }
-
+ 
   const item: ShopItemRecord = {
     id: `shop-${crypto.randomUUID()}`,
     name,
@@ -1233,12 +1476,12 @@ app.post('/api/owner/shop', requireAuth, requireOwner, (req: AuthedRequest, res)
   if (!db.shopItems) db.shopItems = {};
   db.shopItems[item.id] = item;
   saveDatabase(db);
-
+ 
   const shopItems = getSortedShopItems();
   broadcastToAll({ type: 'shop:updated', shopItems });
   res.status(201).json({ item, shopItems });
 });
-
+ 
 // Owner: remove Spark Shop item
 app.delete('/api/owner/shop/:itemId', requireAuth, requireOwner, (req: AuthedRequest, res) => {
   const itemId = req.params.itemId;
@@ -1248,12 +1491,12 @@ app.delete('/api/owner/shop/:itemId', requireAuth, requireOwner, (req: AuthedReq
   }
   delete db.shopItems[itemId];
   saveDatabase(db);
-
+ 
   const shopItems = getSortedShopItems();
   broadcastToAll({ type: 'shop:updated', shopItems });
   res.json({ shopItems });
 });
-
+ 
 // Owner: create Quest
 app.post('/api/owner/quests', requireAuth, requireOwner, (req: AuthedRequest, res) => {
   const user = req.authUser!;
@@ -1263,7 +1506,7 @@ app.post('/api/owner/quests', requireAuth, requireOwner, (req: AuthedRequest, re
   const durationMinutes = Math.round(Number(req.body?.durationMinutes));
   const rewardSparks = Math.round(Number(req.body?.rewardSparks));
   const actionUrl = isSafeHttpUrl(req.body?.actionUrl);
-
+ 
   if (title.length < 2 || gameName.length < 2) {
     res.status(400).json({ error: 'Enter both a quest title and a game name.' });
     return;
@@ -1276,7 +1519,7 @@ app.post('/api/owner/quests', requireAuth, requireOwner, (req: AuthedRequest, re
     res.status(400).json({ error: 'Reward must be between 1 and 100,000 Sparks.' });
     return;
   }
-
+ 
   const quest: QuestRecord = {
     id: crypto.randomUUID(),
     title,
@@ -1289,14 +1532,14 @@ app.post('/api/owner/quests', requireAuth, requireOwner, (req: AuthedRequest, re
     createdBy: user.id,
     createdAt: new Date().toISOString(),
   };
-
+ 
   if (!db.quests) db.quests = {};
   db.quests[quest.id] = quest;
   saveDatabase(db);
   broadcastQuestsState();
   res.status(201).json({ quest, quests: getVisibleQuests(user) });
 });
-
+ 
 // Owner: update Quest (toggle active / edit fields)
 app.patch('/api/owner/quests/:questId', requireAuth, requireOwner, (req: AuthedRequest, res) => {
   const user = req.authUser!;
@@ -1330,12 +1573,12 @@ app.patch('/api/owner/quests/:questId', requireAuth, requireOwner, (req: AuthedR
   if (req.body?.active !== undefined) {
     quest.active = Boolean(req.body.active);
   }
-
+ 
   saveDatabase(db);
   broadcastQuestsState();
   res.json({ quest, quests: getVisibleQuests(user) });
 });
-
+ 
 // Owner: delete Quest
 app.delete('/api/owner/quests/:questId', requireAuth, requireOwner, (req: AuthedRequest, res) => {
   const user = req.authUser!;
@@ -1354,7 +1597,7 @@ app.delete('/api/owner/quests/:questId', requireAuth, requireOwner, (req: Authed
   broadcastQuestsState();
   res.json({ quests: getVisibleQuests(user) });
 });
-
+ 
 // Member: start a Quest timer
 app.post('/api/quests/:questId/start', requireAuth, (req: AuthedRequest, res) => {
   const user = req.authUser!;
@@ -1377,7 +1620,7 @@ app.post('/api/quests/:questId/start', requireAuth, (req: AuthedRequest, res) =>
   }
   res.json({ progress });
 });
-
+ 
 // Member: claim Quest Sparks reward after duration elapses
 app.post('/api/quests/:questId/claim', requireAuth, (req: AuthedRequest, res) => {
   const user = req.authUser!;
@@ -1406,11 +1649,11 @@ app.post('/api/quests/:questId/claim', requireAuth, (req: AuthedRequest, res) =>
     });
     return;
   }
-
+ 
   progress.claimedAt = new Date().toISOString();
   user.sparks = (typeof user.sparks === 'number' ? user.sparks : 0) + quest.rewardSparks;
   saveDatabase(db);
-
+ 
   const publicUser = sanitizePublicUser(user);
   broadcastToAll({ type: 'user:updated', user: publicUser });
   res.json({
@@ -1420,7 +1663,7 @@ app.post('/api/quests/:questId/claim', requireAuth, (req: AuthedRequest, res) =>
     earned: quest.rewardSparks,
   });
 });
-
+ 
 // Owner: start a Giveaway
 app.post('/api/owner/giveaways', requireAuth, requireOwner, (req: AuthedRequest, res) => {
   const user = req.authUser!;
@@ -1436,7 +1679,7 @@ app.post('/api/owner/giveaways', requireAuth, requireOwner, (req: AuthedRequest,
     db.servers[serverId].channels.some((c) => c.id === req.body.channelId && c.type === 'text')
       ? req.body.channelId
       : undefined;
-
+ 
   if (title.length < 2) {
     res.status(400).json({ error: 'Giveaway title must be at least 2 characters.' });
     return;
@@ -1453,7 +1696,7 @@ app.post('/api/owner/giveaways', requireAuth, requireOwner, (req: AuthedRequest,
     res.status(400).json({ error: 'Duration must be between 1 minute and 30 days.' });
     return;
   }
-
+ 
   const now = Date.now();
   const giveaway: GiveawayRecord = {
     id: crypto.randomUUID(),
@@ -1470,10 +1713,10 @@ app.post('/api/owner/giveaways', requireAuth, requireOwner, (req: AuthedRequest,
     createdBy: user.id,
     createdAt: new Date(now).toISOString(),
   };
-
+ 
   if (!db.giveaways) db.giveaways = {};
   db.giveaways[giveaway.id] = giveaway;
-
+ 
   if (serverId && channelId) {
     postSystemAnnouncement(
       serverId,
@@ -1482,12 +1725,12 @@ app.post('/api/owner/giveaways', requireAuth, requireOwner, (req: AuthedRequest,
       `New Giveaway: "${title}" — ${rewardSparks} Sparks × ${winnerCount} winner${winnerCount === 1 ? '' : 's'}! Open the Giveaways tab in Strike to enter.`,
     );
   }
-
+ 
   saveDatabase(db);
   broadcastToAll({ type: 'giveaway:updated', giveaway });
   res.status(201).json({ giveaway, giveaways: getSortedGiveaways() });
 });
-
+ 
 // Member: enter an active Giveaway
 app.post('/api/giveaways/:giveawayId/enter', requireAuth, (req: AuthedRequest, res) => {
   const user = req.authUser!;
@@ -1508,7 +1751,7 @@ app.post('/api/giveaways/:giveawayId/enter', requireAuth, (req: AuthedRequest, r
   }
   res.json({ giveaway });
 });
-
+ 
 // Owner: draw Giveaway winners immediately
 app.post('/api/owner/giveaways/:giveawayId/draw', requireAuth, requireOwner, (req: AuthedRequest, res) => {
   const giveaway = db.giveaways?.[req.params.giveawayId];
@@ -1523,7 +1766,7 @@ app.post('/api/owner/giveaways/:giveawayId/draw', requireAuth, requireOwner, (re
   drawGiveawayWinners(giveaway);
   res.json({ giveaway, giveaways: getSortedGiveaways() });
 });
-
+ 
 // Owner: delete Giveaway
 app.delete('/api/owner/giveaways/:giveawayId', requireAuth, requireOwner, (req: AuthedRequest, res) => {
   const giveawayId = req.params.giveawayId;
@@ -1536,18 +1779,18 @@ app.delete('/api/owner/giveaways/:giveawayId', requireAuth, requireOwner, (req: 
   broadcastToAll({ type: 'giveaway:deleted', giveawayId });
   res.json({ ok: true, giveaways: getSortedGiveaways() });
 });
-
+ 
 // Owner: grant or adjust Sparks for any member
 app.post('/api/owner/sparks/grant', requireAuth, requireOwner, (req: AuthedRequest, res) => {
   const rawUserId = typeof req.body?.userId === 'string' ? req.body.userId.trim() : '';
   const rawQuery = typeof req.body?.query === 'string' ? req.body.query.trim().toLowerCase() : '';
   const amount = Math.round(Number(req.body?.amount));
-
+ 
   if (!Number.isFinite(amount) || amount === 0 || Math.abs(amount) > 1_000_000) {
     res.status(400).json({ error: 'Enter a non-zero Spark amount between -1,000,000 and 1,000,000.' });
     return;
   }
-
+ 
   let target: UserRecord | undefined;
   if (rawUserId && db.users[rawUserId]) {
     target = db.users[rawUserId];
@@ -1563,21 +1806,21 @@ app.post('/api/owner/sparks/grant', requireAuth, requireOwner, (req: AuthedReque
       );
     }
   }
-
+ 
   if (!target) {
     res.status(404).json({ error: 'Could not find that member.' });
     return;
   }
-
+ 
   target.sparks = Math.max(0, (typeof target.sparks === 'number' ? target.sparks : 0) + amount);
   saveDatabase(db);
-
+ 
   const publicUser = sanitizePublicUser(target);
   broadcastToAll({ type: 'user:updated', user: publicUser });
   broadcastToUsers([target.id], { type: 'economy:sparks', sparks: target.sparks });
   res.json({ user: publicUser, sparks: target.sparks });
 });
-
+ 
 // Server boost toggle (Flare perk)
 app.post('/api/servers/:serverId/boost', requireAuth, (req: AuthedRequest, res) => {
   const user = req.authUser!;
@@ -1588,7 +1831,7 @@ app.post('/api/servers/:serverId/boost', requireAuth, (req: AuthedRequest, res) 
   }
   server.boostedBy = Array.isArray(server.boostedBy) ? server.boostedBy : [];
   user.boostedServerIds = Array.isArray(user.boostedServerIds) ? user.boostedServerIds : [];
-
+ 
   const alreadyBoosted = server.boostedBy.includes(user.id);
   if (alreadyBoosted) {
     server.boostedBy = server.boostedBy.filter((id) => id !== user.id);
@@ -1609,13 +1852,13 @@ app.post('/api/servers/:serverId/boost', requireAuth, (req: AuthedRequest, res) 
   }
   server.boosts = server.boostedBy.length;
   saveDatabase(db);
-
+ 
   const publicUser = sanitizePublicUser(user);
   broadcastToServer(server.id, { type: 'server:updated', server });
   broadcastToAll({ type: 'user:updated', user: publicUser });
   res.json({ server, me: buildAuthMe(user), user: publicUser });
 });
-
+ 
 // Servers: create
 app.post('/api/servers', requireAuth, (req: AuthedRequest, res) => {
   const user = req.authUser!;
@@ -1626,16 +1869,16 @@ app.post('/api/servers', requireAuth, (req: AuthedRequest, res) => {
       ? req.body.accentColor
       : '#EF5338';
   const iconUrl = isValidImageUrl(req.body?.iconUrl) ? req.body.iconUrl : '';
-
+ 
   if (name.length < 2) {
     res.status(400).json({ error: 'Server name must be at least 2 characters.' });
     return;
   }
-
+ 
   const serverId = crypto.randomUUID();
   const inviteCode = generateInviteCode();
   const now = new Date().toISOString();
-
+ 
   const generalChannel: ChannelRecord = {
     id: crypto.randomUUID(),
     serverId,
@@ -1663,7 +1906,7 @@ app.post('/api/servers', requireAuth, (req: AuthedRequest, res) => {
     topic: 'Voice hangout room.',
     createdAt: now,
   };
-
+ 
   const server: ServerRecord = {
     id: serverId,
     name,
@@ -1688,7 +1931,7 @@ app.post('/api/servers', requireAuth, (req: AuthedRequest, res) => {
     channels: [announcementsChannel, generalChannel, voiceChannel],
     createdAt: now,
   };
-
+ 
   db.servers[serverId] = server;
   db.invites[inviteCode] = {
     code: inviteCode,
@@ -1700,10 +1943,10 @@ app.post('/api/servers', requireAuth, (req: AuthedRequest, res) => {
   db.messages[messageBucketKey('channel', generalChannel.id)] = [];
   db.messages[messageBucketKey('channel', announcementsChannel.id)] = [];
   saveDatabase(db);
-
+ 
   res.status(201).json({ server });
 });
-
+ 
 function appendAudit(server: ServerRecord, actorId: string, action: string, detail: string): void {
   if (!Array.isArray(server.auditLog)) server.auditLog = [];
   server.auditLog.unshift({
@@ -1717,7 +1960,7 @@ function appendAudit(server: ServerRecord, actorId: string, action: string, deta
     server.auditLog = server.auditLog.slice(0, 80);
   }
 }
-
+ 
 function canAdminServer(server: ServerRecord, userId: string): boolean {
   const member = server.members.find((m) => m.userId === userId);
   if (!member) return false;
@@ -1727,7 +1970,7 @@ function canAdminServer(server: ServerRecord, userId: string): boolean {
   }
   return false;
 }
-
+ 
 // Servers: update settings (Overview + Moderation)
 app.patch('/api/servers/:serverId', requireAuth, (req: AuthedRequest, res) => {
   const user = req.authUser!;
@@ -1798,7 +2041,7 @@ app.patch('/api/servers/:serverId', requireAuth, (req: AuthedRequest, res) => {
   broadcastToServer(server.id, { type: 'server:updated', server });
   res.json({ server });
 });
-
+ 
 // Servers: delete
 app.delete('/api/servers/:serverId', requireAuth, (req: AuthedRequest, res) => {
   const user = req.authUser!;
@@ -1823,7 +2066,7 @@ app.delete('/api/servers/:serverId', requireAuth, (req: AuthedRequest, res) => {
   broadcastToUsers(memberIds, { type: 'server:deleted', serverId: server.id });
   res.json({ ok: true });
 });
-
+ 
 // Servers: list invites
 app.get('/api/servers/:serverId/invites', requireAuth, (req: AuthedRequest, res) => {
   const user = req.authUser!;
@@ -1835,7 +2078,7 @@ app.get('/api/servers/:serverId/invites', requireAuth, (req: AuthedRequest, res)
   const invites = Object.values(db.invites).filter((inv) => inv.serverId === server.id);
   res.json({ invites });
 });
-
+ 
 // Servers: create/rotate invite code
 app.post('/api/servers/:serverId/invites', requireAuth, (req: AuthedRequest, res) => {
   const user = req.authUser!;
@@ -1862,7 +2105,7 @@ app.post('/api/servers/:serverId/invites', requireAuth, (req: AuthedRequest, res
   broadcastToServer(server.id, { type: 'server:updated', server });
   res.json({ invite, server });
 });
-
+ 
 // Servers: revoke invite
 app.delete('/api/servers/:serverId/invites/:code', requireAuth, (req: AuthedRequest, res) => {
   const user = req.authUser!;
@@ -1899,7 +2142,7 @@ app.delete('/api/servers/:serverId/invites/:code', requireAuth, (req: AuthedRequ
   broadcastToServer(server.id, { type: 'server:updated', server });
   res.json({ invites: Object.values(db.invites).filter((x) => x.serverId === server.id), server });
 });
-
+ 
 // Roles CRUD
 app.post('/api/servers/:serverId/roles', requireAuth, (req: AuthedRequest, res) => {
   const user = req.authUser!;
@@ -1940,7 +2183,7 @@ app.post('/api/servers/:serverId/roles', requireAuth, (req: AuthedRequest, res) 
   broadcastToServer(server.id, { type: 'server:updated', server });
   res.status(201).json({ role, server });
 });
-
+ 
 app.patch('/api/servers/:serverId/roles/:roleId', requireAuth, (req: AuthedRequest, res) => {
   const user = req.authUser!;
   const server = db.servers[req.params.serverId];
@@ -1977,7 +2220,7 @@ app.patch('/api/servers/:serverId/roles/:roleId', requireAuth, (req: AuthedReque
   broadcastToServer(server.id, { type: 'server:updated', server });
   res.json({ server });
 });
-
+ 
 app.delete('/api/servers/:serverId/roles/:roleId', requireAuth, (req: AuthedRequest, res) => {
   const user = req.authUser!;
   const server = db.servers[req.params.serverId];
@@ -1997,7 +2240,7 @@ app.delete('/api/servers/:serverId/roles/:roleId', requireAuth, (req: AuthedRequ
   broadcastToServer(server.id, { type: 'server:updated', server });
   res.json({ server });
 });
-
+ 
 // Custom Server Emojis CRUD
 app.post('/api/servers/:serverId/emojis', requireAuth, (req: AuthedRequest, res) => {
   const user = req.authUser!;
@@ -2036,7 +2279,7 @@ app.post('/api/servers/:serverId/emojis', requireAuth, (req: AuthedRequest, res)
   broadcastToServer(server.id, { type: 'server:updated', server });
   res.status(201).json({ server });
 });
-
+ 
 app.delete('/api/servers/:serverId/emojis/:emojiId', requireAuth, (req: AuthedRequest, res) => {
   const user = req.authUser!;
   const server = db.servers[req.params.serverId];
@@ -2051,7 +2294,7 @@ app.delete('/api/servers/:serverId/emojis/:emojiId', requireAuth, (req: AuthedRe
   broadcastToServer(server.id, { type: 'server:updated', server });
   res.json({ server });
 });
-
+ 
 // Member moderation: update role / custom roles / nickname
 app.patch('/api/servers/:serverId/members/:userId', requireAuth, (req: AuthedRequest, res) => {
   const user = req.authUser!;
@@ -2088,7 +2331,7 @@ app.patch('/api/servers/:serverId/members/:userId', requireAuth, (req: AuthedReq
   broadcastToServer(server.id, { type: 'server:updated', server });
   res.json({ server });
 });
-
+ 
 app.post('/api/servers/:serverId/members/:userId/kick', requireAuth, (req: AuthedRequest, res) => {
   const user = req.authUser!;
   const server = db.servers[req.params.serverId];
@@ -2114,7 +2357,7 @@ app.post('/api/servers/:serverId/members/:userId/kick', requireAuth, (req: Authe
   broadcastToUsers([targetId], { type: 'server:deleted', serverId: server.id });
   res.json({ server });
 });
-
+ 
 app.post('/api/servers/:serverId/members/:userId/ban', requireAuth, (req: AuthedRequest, res) => {
   const user = req.authUser!;
   const server = db.servers[req.params.serverId];
@@ -2151,7 +2394,7 @@ app.post('/api/servers/:serverId/members/:userId/ban', requireAuth, (req: Authed
   broadcastToUsers([targetId], { type: 'server:deleted', serverId: server.id });
   res.json({ server });
 });
-
+ 
 app.delete('/api/servers/:serverId/bans/:userId', requireAuth, (req: AuthedRequest, res) => {
   const user = req.authUser!;
   const server = db.servers[req.params.serverId];
@@ -2167,7 +2410,7 @@ app.delete('/api/servers/:serverId/bans/:userId', requireAuth, (req: AuthedReque
   broadcastToServer(server.id, { type: 'server:updated', server });
   res.json({ server });
 });
-
+ 
 // Join server by invite code
 app.post('/api/invites/join', requireAuth, (req: AuthedRequest, res) => {
   const user = req.authUser!;
@@ -2212,7 +2455,7 @@ app.post('/api/invites/join', requireAuth, (req: AuthedRequest, res) => {
   }
   res.json({ server, users: memberUsers });
 });
-
+ 
 // Channels: create
 app.post('/api/servers/:serverId/channels', requireAuth, (req: AuthedRequest, res) => {
   const user = req.authUser!;
@@ -2241,7 +2484,7 @@ app.post('/api/servers/:serverId/channels', requireAuth, (req: AuthedRequest, re
       .trim()
       .slice(0, 28) || (type === 'voice' ? 'Voice Channels' : 'Text Channels');
   const topic = String(req.body?.topic || '').trim().slice(0, 140);
-
+ 
   const channel: ChannelRecord = {
     id: crypto.randomUUID(),
     serverId: server.id,
@@ -2261,7 +2504,7 @@ app.post('/api/servers/:serverId/channels', requireAuth, (req: AuthedRequest, re
   broadcastToServer(server.id, { type: 'server:updated', server });
   res.status(201).json({ channel, server });
 });
-
+ 
 // Channels: update or reorder
 app.patch('/api/servers/:serverId/channels/:channelId', requireAuth, (req: AuthedRequest, res) => {
   const user = req.authUser!;
@@ -2305,7 +2548,7 @@ app.patch('/api/servers/:serverId/channels/:channelId', requireAuth, (req: Authe
   broadcastToServer(server.id, { type: 'server:updated', server });
   res.json({ server });
 });
-
+ 
 // Channels: delete
 app.delete('/api/servers/:serverId/channels/:channelId', requireAuth, (req: AuthedRequest, res) => {
   const user = req.authUser!;
@@ -2328,7 +2571,7 @@ app.delete('/api/servers/:serverId/channels/:channelId', requireAuth, (req: Auth
   broadcastToServer(server.id, { type: 'server:updated', server });
   res.json({ server });
 });
-
+ 
 // Leave server
 app.post('/api/servers/:serverId/leave', requireAuth, (req: AuthedRequest, res) => {
   const user = req.authUser!;
@@ -2346,13 +2589,13 @@ app.post('/api/servers/:serverId/leave', requireAuth, (req: AuthedRequest, res) 
   broadcastToServer(server.id, { type: 'server:updated', server });
   res.json({ ok: true });
 });
-
+ 
 // Messages: fetch history
 app.get('/api/messages/:scopeType/:targetId', requireAuth, (req: AuthedRequest, res) => {
   const user = req.authUser!;
   const scopeType = req.params.scopeType === 'dm' ? 'dm' : 'channel';
   const targetId = req.params.targetId;
-
+ 
   if (scopeType === 'channel') {
     const found = findServerByChannel(targetId);
     if (!found || !isMember(found.server, user.id)) {
@@ -2366,13 +2609,13 @@ app.get('/api/messages/:scopeType/:targetId', requireAuth, (req: AuthedRequest, 
       return;
     }
   }
-
+ 
   const bucket = db.messages[messageBucketKey(scopeType, targetId)] || [];
   const query = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
   const filtered = query ? bucket.filter((m) => m.content.toLowerCase().includes(query)) : bucket;
   res.json({ messages: filtered.slice(-150) });
 });
-
+ 
 // Messages: create
 app.post('/api/messages/:scopeType/:targetId', requireAuth, (req: AuthedRequest, res) => {
   const user = req.authUser!;
@@ -2388,12 +2631,12 @@ app.post('/api/messages/:scopeType/:targetId', requireAuth, (req: AuthedRequest,
           type: String(req.body.attachment.type || 'image/png').slice(0, 40),
         }
       : undefined;
-
+ 
   if (!content && !attachment) {
     res.status(400).json({ error: 'Message cannot be empty.' });
     return;
   }
-
+ 
   let notifyUsers: string[] = [];
   if (scopeType === 'channel') {
     const found = findServerByChannel(targetId);
@@ -2411,7 +2654,7 @@ app.post('/api/messages/:scopeType/:targetId', requireAuth, (req: AuthedRequest,
     thread.lastMessageAt = new Date().toISOString();
     notifyUsers = [...thread.participantIds];
   }
-
+ 
   const msg: MessageRecord = {
     id: crypto.randomUUID(),
     scopeType,
@@ -2424,7 +2667,7 @@ app.post('/api/messages/:scopeType/:targetId', requireAuth, (req: AuthedRequest,
     pinned: false,
     createdAt: new Date().toISOString(),
   };
-
+ 
   const key = messageBucketKey(scopeType, targetId);
   if (!db.messages[key]) db.messages[key] = [];
   db.messages[key].push(msg);
@@ -2432,11 +2675,11 @@ app.post('/api/messages/:scopeType/:targetId', requireAuth, (req: AuthedRequest,
     db.messages[key] = db.messages[key].slice(-500);
   }
   saveDatabase(db);
-
+ 
   broadcastToUsers(notifyUsers, { type: 'message:created', message: msg });
   res.status(201).json({ message: msg });
 });
-
+ 
 // Messages: edit
 app.patch('/api/messages/:scopeType/:targetId/:messageId', requireAuth, (req: AuthedRequest, res) => {
   const user = req.authUser!;
@@ -2449,7 +2692,7 @@ app.patch('/api/messages/:scopeType/:targetId/:messageId', requireAuth, (req: Au
     res.status(404).json({ error: 'Message not found.' });
     return;
   }
-
+ 
   let notifyUsers: string[] = [];
   if (scopeType === 'channel') {
     const found = findServerByChannel(targetId);
@@ -2479,7 +2722,7 @@ app.patch('/api/messages/:scopeType/:targetId/:messageId', requireAuth, (req: Au
     }
     notifyUsers = [...thread.participantIds];
   }
-
+ 
   if (req.body?.content !== undefined) {
     const content = String(req.body.content).trim().slice(0, 2000);
     if (!content && !msg.attachment) {
@@ -2489,12 +2732,12 @@ app.patch('/api/messages/:scopeType/:targetId/:messageId', requireAuth, (req: Au
     msg.content = content;
     msg.editedAt = new Date().toISOString();
   }
-
+ 
   saveDatabase(db);
   broadcastToUsers(notifyUsers, { type: 'message:updated', message: msg });
   res.json({ message: msg });
 });
-
+ 
 // Messages: toggle reaction
 app.post('/api/messages/:scopeType/:targetId/:messageId/react', requireAuth, (req: AuthedRequest, res) => {
   const user = req.authUser!;
@@ -2505,7 +2748,7 @@ app.post('/api/messages/:scopeType/:targetId/:messageId/react', requireAuth, (re
     res.status(400).json({ error: 'Emoji required.' });
     return;
   }
-
+ 
   let notifyUsers: string[] = [];
   if (scopeType === 'channel') {
     const found = findServerByChannel(targetId);
@@ -2522,14 +2765,14 @@ app.post('/api/messages/:scopeType/:targetId/:messageId/react', requireAuth, (re
     }
     notifyUsers = [...thread.participantIds];
   }
-
+ 
   const bucket = db.messages[messageBucketKey(scopeType, targetId)] || [];
   const msg = bucket.find((m) => m.id === messageId);
   if (!msg) {
     res.status(404).json({ error: 'Message not found.' });
     return;
   }
-
+ 
   let reaction = msg.reactions.find((r) => r.emoji === emoji);
   if (!reaction) {
     reaction = { emoji, userIds: [user.id] };
@@ -2542,12 +2785,12 @@ app.post('/api/messages/:scopeType/:targetId/:messageId/react', requireAuth, (re
   } else {
     reaction.userIds.push(user.id);
   }
-
+ 
   saveDatabase(db);
   broadcastToUsers(notifyUsers, { type: 'message:updated', message: msg });
   res.json({ message: msg });
 });
-
+ 
 // Messages: delete
 app.delete('/api/messages/:scopeType/:targetId/:messageId', requireAuth, (req: AuthedRequest, res) => {
   const user = req.authUser!;
@@ -2560,7 +2803,7 @@ app.delete('/api/messages/:scopeType/:targetId/:messageId', requireAuth, (req: A
     res.status(404).json({ error: 'Message not found.' });
     return;
   }
-
+ 
   let notifyUsers: string[] = [];
   if (scopeType === 'channel') {
     const found = findServerByChannel(targetId);
@@ -2582,7 +2825,7 @@ app.delete('/api/messages/:scopeType/:targetId/:messageId', requireAuth, (req: A
     }
     notifyUsers = [...thread.participantIds];
   }
-
+ 
   db.messages[key] = bucket.filter((m) => m.id !== messageId);
   saveDatabase(db);
   broadcastToUsers(notifyUsers, {
@@ -2593,7 +2836,7 @@ app.delete('/api/messages/:scopeType/:targetId/:messageId', requireAuth, (req: A
   });
   res.json({ ok: true });
 });
-
+ 
 // Friends: add by username#tag, username, or email
 app.post('/api/friends/request', requireAuth, (req: AuthedRequest, res) => {
   const user = req.authUser!;
@@ -2602,7 +2845,7 @@ app.post('/api/friends/request', requireAuth, (req: AuthedRequest, res) => {
     res.status(400).json({ error: 'Enter a friend username#tag or email address.' });
     return;
   }
-
+ 
   let target: UserRecord | undefined;
   if (query.includes('@')) {
     target = Object.values(db.users).find((u) => u.email === query);
@@ -2612,7 +2855,7 @@ app.post('/api/friends/request', requireAuth, (req: AuthedRequest, res) => {
   } else {
     target = Object.values(db.users).find((u) => u.username === query);
   }
-
+ 
   if (!target) {
     res.status(404).json({ error: 'No user found with that handle or email. Ask them to sign in to Strike first!' });
     return;
@@ -2621,11 +2864,11 @@ app.post('/api/friends/request', requireAuth, (req: AuthedRequest, res) => {
     res.status(400).json({ error: 'You cannot add yourself as a friend.' });
     return;
   }
-
+ 
   const pairId = getDmThreadId(user.id, target.id);
   const existing = db.friendships[pairId];
   const now = new Date().toISOString();
-
+ 
   if (existing?.status === 'accepted') {
     res.status(400).json({ error: 'You are already friends with this user.' });
     return;
@@ -2634,7 +2877,7 @@ app.post('/api/friends/request', requireAuth, (req: AuthedRequest, res) => {
     res.status(400).json({ error: 'Friend request already sent.' });
     return;
   }
-
+ 
   const friendship: FriendshipRecord = existing
     ? { ...existing, status: 'accepted', updatedAt: now } // mutual request auto-accepts
     : {
@@ -2645,10 +2888,10 @@ app.post('/api/friends/request', requireAuth, (req: AuthedRequest, res) => {
         createdAt: now,
         updatedAt: now,
       };
-
+ 
   db.friendships[pairId] = friendship;
   saveDatabase(db);
-
+ 
   broadcastToUsers([user.id, target.id], {
     type: 'friend:updated',
     friendship,
@@ -2662,7 +2905,7 @@ app.post('/api/friends/request', requireAuth, (req: AuthedRequest, res) => {
     targetUser: sanitizePublicUser(target),
   });
 });
-
+ 
 // Friends: accept / decline / remove
 app.patch('/api/friends/:friendshipId', requireAuth, (req: AuthedRequest, res) => {
   const user = req.authUser!;
@@ -2675,7 +2918,7 @@ app.patch('/api/friends/:friendshipId', requireAuth, (req: AuthedRequest, res) =
     res.status(403).json({ error: 'Forbidden.' });
     return;
   }
-
+ 
   const action = req.body?.action;
   if (action === 'accept' && friendship.recipientId === user.id) {
     friendship.status = 'accepted';
@@ -2704,7 +2947,7 @@ app.patch('/api/friends/:friendshipId', requireAuth, (req: AuthedRequest, res) =
   }
   res.status(400).json({ error: 'Invalid friend action.' });
 });
-
+ 
 // Direct messages: open or create thread
 app.post('/api/dms', requireAuth, (req: AuthedRequest, res) => {
   const user = req.authUser!;
@@ -2739,7 +2982,7 @@ app.post('/api/dms', requireAuth, (req: AuthedRequest, res) => {
   }
   res.json({ thread, targetUser: sanitizePublicUser(targetUser) });
 });
-
+ 
 // Discover community members (for Invite / Find Friends helper)
 app.get('/api/users/directory', requireAuth, (req: AuthedRequest, res) => {
   const user = req.authUser!;
@@ -2758,10 +3001,10 @@ app.get('/api/users/directory', requireAuth, (req: AuthedRequest, res) => {
     .map(sanitizePublicUser);
   res.json({ users: list });
 });
-
+ 
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server, path: '/ws' });
-
+ 
 wss.on('connection', (socket, req) => {
   let clientRef: WsClient | null = null;
   const attachUser = (user: UserRecord) => {
@@ -2791,7 +3034,7 @@ wss.on('connection', (socket, req) => {
       broadcastToAll({ type: 'presence:update', userId: user.id, status: user.status });
     }
   };
-
+ 
   // Authenticate automatically from HttpOnly session cookie when available
   const cookieToken = parseCookies(req.headers.cookie)[SESSION_COOKIE_NAME];
   const cookieUser = getSessionFromToken(cookieToken);
@@ -2800,12 +3043,12 @@ wss.on('connection', (socket, req) => {
       socket.close(4001, 'Auth timeout');
     }
   }, 8000);
-
+ 
   if (cookieUser) {
     clearTimeout(authTimeout);
     attachUser(cookieUser);
   }
-
+ 
   socket.on('message', (raw) => {
     let data: Record<string, unknown>;
     try {
@@ -2813,7 +3056,7 @@ wss.on('connection', (socket, req) => {
     } catch {
       return;
     }
-
+ 
     if (data.type === 'auth') {
       if (clientRef) {
         sendJson(socket, {
@@ -2833,9 +3076,9 @@ wss.on('connection', (socket, req) => {
       attachUser(user);
       return;
     }
-
+ 
     if (!clientRef) return;
-
+ 
     if (data.type === 'typing:start' || data.type === 'typing:stop') {
       const scopeType = data.scopeType === 'dm' ? 'dm' : 'channel';
       const targetId = typeof data.targetId === 'string' ? data.targetId : '';
@@ -2858,7 +3101,7 @@ wss.on('connection', (socket, req) => {
       });
       return;
     }
-
+ 
     if (data.type === 'voice:join') {
       const channelId = typeof data.channelId === 'string' ? data.channelId : '';
       const found = findServerByChannel(channelId);
@@ -2894,7 +3137,7 @@ wss.on('connection', (socket, req) => {
       }
       return;
     }
-
+ 
     if (data.type === 'voice:update') {
       if (!clientRef.voiceChannelId) return;
       if (typeof data.muted === 'boolean') clientRef.muted = data.muted;
@@ -2904,7 +3147,7 @@ wss.on('connection', (socket, req) => {
       broadcastToAll({ type: 'voice:state', voiceStates: getVoiceStateSnapshot() });
       return;
     }
-
+ 
     if (data.type === 'voice:leave') {
       const channelId = clientRef.voiceChannelId;
       clientRef.voiceChannelId = undefined;
@@ -2920,7 +3163,7 @@ wss.on('connection', (socket, req) => {
       }
       return;
     }
-
+ 
     // Relay WebRTC SDP / ICE signaling between real peers in the same voice channel
     if (data.type === 'voice:signal') {
       const toUserId = typeof data.toUserId === 'string' ? data.toUserId : '';
@@ -2937,7 +3180,7 @@ wss.on('connection', (socket, req) => {
       }
       return;
     }
-
+ 
     // 1-on-1 DM Call signaling (voice, video, and screen sharing)
     if (data.type === 'call:start') {
       const toUserId = typeof data.toUserId === 'string' ? data.toUserId : '';
@@ -2946,7 +3189,7 @@ wss.on('connection', (socket, req) => {
       const callee = db.users[toUserId];
       const caller = db.users[clientRef.userId];
       if (!callee || !caller) return;
-
+ 
       const callId = getDmThreadId(clientRef.userId, toUserId);
       const calleeOnline = Array.from(wsClients).some((c) => c.userId === toUserId);
       if (!calleeOnline) {
@@ -2958,12 +3201,12 @@ wss.on('connection', (socket, req) => {
         });
         return;
       }
-
+ 
       const existingCallerCall = findActiveCallForUser(clientRef.userId);
       if (existingCallerCall && existingCallerCall.callId !== callId) {
         endActiveCall(existingCallerCall.callId, 'ended', clientRef.userId);
       }
-
+ 
       const existingCalleeCall = findActiveCallForUser(toUserId);
       if (existingCalleeCall && existingCalleeCall.callId !== callId) {
         sendJson(clientRef.socket, {
@@ -2973,7 +3216,7 @@ wss.on('connection', (socket, req) => {
         });
         return;
       }
-
+ 
       const sameCall = activeCalls.get(callId);
       if (sameCall) {
         // Already ringing/active between the same two users; re-notify
@@ -2988,7 +3231,7 @@ wss.on('connection', (socket, req) => {
         }
         return;
       }
-
+ 
       const call: ActiveDmCall = {
         callId,
         callerId: clientRef.userId,
@@ -3005,7 +3248,7 @@ wss.on('connection', (socket, req) => {
       }, 45 * 1000);
       call.ringTimer.unref();
       activeCalls.set(callId, call);
-
+ 
       broadcastToUsers([clientRef.userId], {
         type: 'call:ringing',
         callId,
@@ -3022,7 +3265,7 @@ wss.on('connection', (socket, req) => {
       });
       return;
     }
-
+ 
     if (data.type === 'call:accept') {
       const callId = typeof data.callId === 'string' ? data.callId : '';
       const call = activeCalls.get(callId);
@@ -3038,7 +3281,7 @@ wss.on('connection', (socket, req) => {
       });
       return;
     }
-
+ 
     if (data.type === 'call:decline') {
       const callId = typeof data.callId === 'string' ? data.callId : '';
       const call = activeCalls.get(callId);
@@ -3046,7 +3289,7 @@ wss.on('connection', (socket, req) => {
       endActiveCall(callId, call.calleeId === clientRef.userId ? 'declined' : 'ended', clientRef.userId);
       return;
     }
-
+ 
     if (data.type === 'call:end') {
       const callId = typeof data.callId === 'string' ? data.callId : '';
       const call = activeCalls.get(callId);
@@ -3054,7 +3297,7 @@ wss.on('connection', (socket, req) => {
       endActiveCall(callId, 'ended', clientRef.userId);
       return;
     }
-
+ 
     if (data.type === 'call:media-state') {
       const callId = typeof data.callId === 'string' ? data.callId : '';
       const call = activeCalls.get(callId);
@@ -3071,7 +3314,7 @@ wss.on('connection', (socket, req) => {
       });
       return;
     }
-
+ 
     if (data.type === 'call:signal') {
       const callId = typeof data.callId === 'string' ? data.callId : '';
       const call = activeCalls.get(callId);
@@ -3086,7 +3329,7 @@ wss.on('connection', (socket, req) => {
       return;
     }
   });
-
+ 
   socket.on('close', () => {
     clearTimeout(authTimeout);
     if (!clientRef) return;
@@ -3111,7 +3354,7 @@ wss.on('connection', (socket, req) => {
     }
   });
 });
-
+ 
 async function startServer() {
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
@@ -3127,11 +3370,25 @@ async function startServer() {
       res.sendFile(path.resolve(distDir, 'index.html'));
     });
   }
-
+ 
   server.listen(PORT, '0.0.0.0', () => {
+    const emailProvider = getEmailProvider();
     console.log(
-      `Strike server listening on http://0.0.0.0:${PORT} (data: ${DATA_DIR}, persistent_env=${USING_CUSTOM_DATA_DIR})`,
+      `Strike server listening on http://0.0.0.0:${PORT} (data: ${DATA_DIR}, persistent_env=${USING_CUSTOM_DATA_DIR}, email=${emailProvider || 'none'})`,
     );
+    if (!emailProvider) {
+      console.warn(
+        '[Strike email warning] No email provider configured. Set BREVO_API_KEY + EMAIL_FROM (recommended), RESEND_API_KEY + EMAIL_FROM, or SMTP_HOST/SMTP_USER/SMTP_PASS to send OTP emails.',
+      );
+    } else if (emailProvider === 'resend' && getResendFromRaw().toLowerCase().includes('onboarding@resend.dev')) {
+      console.warn(
+        '[Strike email warning] Using Resend sandbox sender (onboarding@resend.dev). Resend only delivers sandbox emails to your own Resend account email — verify a domain and set EMAIL_FROM, or switch to Brevo to email all users.',
+      );
+    } else if (emailProvider === 'smtp') {
+      console.warn(
+        '[Strike email notice] Using SMTP transport. Note that free hosts like Render block outbound SMTP ports 25/465/587; prefer BREVO_API_KEY or RESEND_API_KEY (HTTPS port 443) if OTP requests time out.',
+      );
+    }
     if (!USING_CUSTOM_DATA_DIR) {
       console.warn(
         '[Strike persistence warning] Using local ./data folder. On ephemeral hosts like Render, mount a Persistent Disk and set DATA_DIR=/var/data so users, friends, messages, and sessions survive restarts.',
@@ -3139,8 +3396,9 @@ async function startServer() {
     }
   });
 }
-
+ 
 startServer().catch((err) => {
   console.error('Failed to start Strike server:', err);
   process.exit(1);
 });
+ 
